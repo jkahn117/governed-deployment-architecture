@@ -1,0 +1,79 @@
+packages/contracts/src/index.ts
+  s_da874e1bdd73ce::t_dc608bf1a52778 719-741
+  s_da874e1bdd73ce::t_240d68dd8c5ff3 742-789
+  s_da874e1bdd73ce::t_339511dafa28d8 913-915
+  s_da874e1bdd73ce::t_bce1505323ee6f 916-919
+apps/control-plane/src/orchestrator/build-queries.ts
+  s_da874e1bdd73ce::t_d22e92dc2a6dc4 119-162
+  s_da874e1bdd73ce::t_e3e4215fcb3771 2,7,12
+apps/dashboard/app/apps/[appId]/page.tsx
+  s_da874e1bdd73ce::t_42a2a80bf07db9 206,211-218
+  s_da874e1bdd73ce::t_258ed3d0cb87f8 11,21
+  s_da874e1bdd73ce::t_5369f5459dd64a 103-114
+apps/control-plane/test/control-plane-app.test.ts
+  s_da874e1bdd73ce::t_bc3b672318ddd0 1228-1367
+  s_da874e1bdd73ce::t_7ffcfd739697bb 1136-1137,1141-1142,1146,1152
+  s_da874e1bdd73ce::t_17b4c18c4c88b6 16
+  s_da874e1bdd73ce::t_9aafe5274c528f 1107-1135,1138-1140,1143-1145,1147-1151,1153-1227
+apps/dashboard/src/lib/actions.ts
+  s_da874e1bdd73ce::t_c89f821712abf5 71-78
+  s_da874e1bdd73ce::t_e5f563a031baf0 10,21
+  s_da874e1bdd73ce::t_4ce24ce5dad5a6 5,16
+  s_da874e1bdd73ce::t_ea10c84326ec9f 79-87
+apps/dashboard/src/components/app-detail-tabs.tsx
+  s_da874e1bdd73ce::t_41a5acc5f2b03c 4,9,20,26,38,50-53,74-75
+  s_da874e1bdd73ce::t_19f10dd343d431 76-77
+apps/control-plane/src/persistence/control-plane-store-object.ts
+  s_da874e1bdd73ce::t_361f57122eb526 132-140
+apps/control-plane/src/persistence/repository.ts
+  s_da874e1bdd73ce::t_04b6087cf74b5e 56-60
+  s_da874e1bdd73ce::t_11fc579f5e01d7 220-229
+apps/control-plane/src/persistence/sqlite-repository.ts
+  s_da874e1bdd73ce::t_a32f62a9adef41 343-358
+apps/dashboard/src/components/diff-tab.tsx
+  s_da874e1bdd73ce::t_66369e6421e206 9,20-21,25-26,40-42,59,71-75,79-84,115,124-132,149-171,174-181,188,271,287,289,294-303
+  s_da874e1bdd73ce::t_f0c765688a424d 37-38
+  s_da874e1bdd73ce::t_e65970d519199f 1-2,4-5,8,10-18,22-23,27-36,39,49-58,60-70,120-123,133-148,172-173,202-270,272-286,288,290-293,307,336,379-383,395-400
+  s_da874e1bdd73ce::t_7ffc8ea74dcd2d 3,6-7,19,24,43-48,76-78,85-114,116-119,182-187,189-201,304-306,308-335,337-378,384-394
+packages/operations/src/index.ts
+  s_da874e1bdd73ce::t_b8c18cb4e5c5a8 408-417
+  s_da874e1bdd73ce::t_8f955f2fa426ee 28-29
+  s_da874e1bdd73ce::t_dacfaf5f7e39e5 418-427
+  s_da874e1bdd73ce::t_3220723b22c259 6-7
+apps/dashboard/src/lib/control-plane-client.ts
+  s_da874e1bdd73ce::t_a38064c1e13047 15
+  s_da874e1bdd73ce::t_0878268e2ff602 6
+  s_da874e1bdd73ce::t_3781240992b15b 265-272
+  s_da874e1bdd73ce::t_12b48bbe417b8d 273-286
+apps/control-plane/src/apps/source-diff.ts
+  s_da874e1bdd73ce::t_943078e5b841c9 201-202,208-212,241
+  s_da874e1bdd73ce::t_c6d0bf33b789c2 247,249,269,278,283-300,305-306,311-312,350-381,383-391
+  s_da874e1bdd73ce::t_f5dd94a8594ba8 188-190,214-240,242,246,248,250-268,270-277,279-282,301-304,307-310,313-349
+  s_da874e1bdd73ce::t_cd816c6ce32663 382
+  s_da874e1bdd73ce::t_27323205ae4ef3 213
+  s_da874e1bdd73ce::t_dcfe505a0641fa 1-187,191-200,203-207,243-245,392-441
+apps/control-plane/src/operations/registry.ts
+  s_da874e1bdd73ce::t_1cb3079157d7b1 12
+  s_da874e1bdd73ce::t_f3ea00b1c5104a 94
+  s_da874e1bdd73ce::t_ae7f850f96b2d4 93
+  s_da874e1bdd73ce::t_e36169a8d66e00 30
+apps/dashboard/src/components/source-file-diff.tsx
+  s_da874e1bdd73ce::t_74d61c001c3265 1-4,7-14,32-39,41-67
+  s_da874e1bdd73ce::t_5b5430ffb2e6ae 5-6,15-31,40
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.10",
+  "base_commit_sha": "26ee710ddaaf05daaae66c81fb4fa7b206253f36",
+  "prompts": {},
+  "sessions": {
+    "s_da874e1bdd73ce": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_09987a9aaffeoh7An16mXwTpB2",
+        "model": "grok-4.5"
+      },
+      "human_author": "Josh Kahn <jkahn@cloudflare.com>"
+    }
+  }
+}
