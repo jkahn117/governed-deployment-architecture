@@ -1,0 +1,19 @@
+pnpm-workspace.yaml
+  s_da874e1bdd73ce::t_0d2de0f8d5cedf 6
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.10",
+  "base_commit_sha": "b3afe25a819e11f9386ae9136a5eb060141bd0ce",
+  "prompts": {},
+  "sessions": {
+    "s_da874e1bdd73ce": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_09987a9aaffeoh7An16mXwTpB2",
+        "model": "grok-4.5"
+      },
+      "human_author": "Josh Kahn <jkahn@cloudflare.com>"
+    }
+  }
+}
