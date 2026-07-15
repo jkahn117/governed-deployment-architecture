@@ -1,0 +1,33 @@
+apps/control-plane/src/apps/source-diff.ts
+  s_da874e1bdd73ce::t_1755fd22cda069 286,299
+  s_da874e1bdd73ce::t_4dc5c927f0fc52 9-14,27-29,31-33,38,41-42,115-117,140,151-155,159-160,162-163,165-166,169-170,172-174,176-179,184-196,198-202,204-218,221-223,225-227,229-231,233-234,236,239,241-243,246-264,266-268,271,273-285,287-294,296,298,300-307,311-318
+apps/control-plane/src/artifacts/artifacts-content.ts
+  s_da874e1bdd73ce::t_0a2cabf311e21e 1-42,44-45,47-48,51-54,58-70,82,101
+  s_da874e1bdd73ce::t_d47f69e5bd73a8 43,46,49-50,55-57,71-81,83-100
+apps/control-plane/test/control-plane-app.test.ts
+  s_da874e1bdd73ce::t_53b59d7cd2c3e7 1228,1305,1307,1312-1374,1427-1447
+apps/dashboard/src/components/diff-tab.tsx
+  s_da874e1bdd73ce::t_6032b9f715e1f8 25-26
+packages/operations/src/index.ts
+  s_da874e1bdd73ce::t_eccde5117c93e7 418-420
+packages/contracts/src/index.ts
+  s_da874e1bdd73ce::t_a875fbd90ba1af 767-768
+apps/dashboard/src/lib/control-plane-client.ts
+  s_da874e1bdd73ce::t_ccae71e3c8b681 274
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.10",
+  "base_commit_sha": "b801d8eea41529c55bbc3487a9e52fb5f2a4fcda",
+  "prompts": {},
+  "sessions": {
+    "s_da874e1bdd73ce": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_09987a9aaffeoh7An16mXwTpB2",
+        "model": "grok-4.5"
+      },
+      "human_author": "Josh Kahn <jkahn@cloudflare.com>"
+    }
+  }
+}
