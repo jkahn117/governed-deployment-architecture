@@ -1,0 +1,49 @@
+apps/control-plane/README.md
+  s_b84fe52580c493::t_4bd39c953db7fa 47-50,168
+apps/control-plane/smoke/control-plane.smoke.ts
+  s_b84fe52580c493::t_9f82ef9c9b42f8 467
+  s_b84fe52580c493::t_4bd39c953db7fa 370-371
+apps/control-plane/src/identity.ts
+  s_b84fe52580c493::t_91dabc87ed5e45 9,13-14,33,69-79,102-117
+  s_b84fe52580c493::t_8db50bf9e0eb25 118
+apps/control-plane/src/index.ts
+  s_b84fe52580c493::t_9f82ef9c9b42f8 85,89,91,95
+  s_b84fe52580c493::t_91dabc87ed5e45 11,86-88,90,92-94,96
+docs/architecture/control-plane-flow.md
+  s_b84fe52580c493::t_4bd39c953db7fa 43-46
+docs/deployment.md
+  s_b84fe52580c493::t_4bd39c953db7fa 94-96
+docs/local-live-test.md
+  s_b84fe52580c493::t_9f82ef9c9b42f8 18-20
+apps/control-plane/AGENTS.md
+  s_b84fe52580c493::t_4bd39c953db7fa 6,70-72
+apps/control-plane/src/builds/authorize-build-session-agent.ts
+  s_b84fe52580c493::t_9f82ef9c9b42f8 5,15,28-30,34
+  s_b84fe52580c493::t_91dabc87ed5e45 1-4,6-14,16-27,31-33,35-47
+apps/control-plane/test/control-plane-app.test.ts
+  s_b84fe52580c493::t_8d4b9450a44616 61,1043-1062,1619
+  s_b84fe52580c493::t_4bd39c953db7fa 1063-1085
+apps/control-plane/package.json
+  s_b84fe52580c493::t_91dabc87ed5e45 14,19
+apps/control-plane/wrangler.example.jsonc
+  s_b84fe52580c493::t_4bd39c953db7fa 9-10
+apps/control-plane/test/agent-authorization.test.ts
+  s_b84fe52580c493::t_9f82ef9c9b42f8 30,44,50,69,81-84
+  s_b84fe52580c493::t_8d4b9450a44616 1-29,31-43,45-49,51-68,70-80,85-92
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.10",
+  "base_commit_sha": "8a76b94e3ebcb6ef83a6de3a439c9b9cf5f38d8f",
+  "prompts": {},
+  "sessions": {
+    "s_b84fe52580c493": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_08e233ea5ffeeZTUUXT05jDkJi",
+        "model": "gpt-5.6-sol"
+      },
+      "human_author": "Josh Kahn <jkahn@cloudflare.com>"
+    }
+  }
+}
