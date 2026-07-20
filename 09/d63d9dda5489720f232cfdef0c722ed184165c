@@ -1,0 +1,118 @@
+apps/ai-gatekeeper/wrangler.example.jsonc
+  s_b84fe52580c493::t_38ceb31fa503a2 8
+apps/dashboard/app/getting-started/page.tsx
+  s_b84fe52580c493::t_41361d4a5f2b51 142
+UNLICENSE
+  s_b84fe52580c493::t_b366f3ef848a6e 1-24
+docs/adr/0005-app-capability-grants.md
+  s_b84fe52580c493::t_a67a696b85264b 32,127-128,145-146,219-221
+apps/control-plane/package.json
+  s_b84fe52580c493::t_38ceb31fa503a2 14,19,21
+README.md
+  s_b84fe52580c493::t_41361d4a5f2b51 21-22
+  s_b84fe52580c493::t_a67a696b85264b 116,118
+apps/dashboard/vite.config.ts
+  s_b84fe52580c493::t_38ceb31fa503a2 16-18
+apps/control-plane/src/worker-configuration.d.ts
+  s_b84fe52580c493::t_8378acdd4ef4a2 2,8-17
+apps/dashboard/worker-configuration.d.ts
+  s_b84fe52580c493::t_b60d8b4632d8eb 2-3,6-8,448-449,505-508,538,542,638,3314-3335,3349,3520,3526-3571,11202-11203,11241-11251,11272-11328,12233-12239,12260-12293,12299,13121-13125,13133,13159,13165-13174,13190-13192,14083,14102,14657-14663,14697,14699
+docs/architecture/reference-architecture-review.md
+  s_b84fe52580c493::t_b9b061fed99297 32,83,85,121
+docs/deployment.md
+  s_b84fe52580c493::t_41361d4a5f2b51 84-94,107-108,162,233-235,268-270
+  s_b84fe52580c493::t_8834e06a301306 14,44,73,98,101-103,200-207,214-215,219,224,295,325,338,347
+apps/control-plane/src/http/app.ts
+  s_b84fe52580c493::t_61876534cd3c12 67-68
+docs/archive/skill-driven-flow.md
+  s_b84fe52580c493::t_6fea4db8260121 4
+apps/control-plane/AGENTS.md
+  s_b84fe52580c493::t_41361d4a5f2b51 83-85
+apps/app-router/src/index.ts
+  s_b84fe52580c493::t_b9b061fed99297 16,27,30,260-261
+docs/demo-flow.md
+  s_b84fe52580c493::t_b9b061fed99297 10,66,98,168
+apps/dashboard/package.json
+  s_b84fe52580c493::t_38ceb31fa503a2 14-15,18
+THIRD_PARTY_NOTICES.md
+  s_b84fe52580c493::t_a67a696b85264b 1-57
+apps/ai-gatekeeper/src/worker-configuration.d.ts
+  s_b84fe52580c493::t_b60d8b4632d8eb 2,7,532,12227-12233,12254-12287,12293,13115-13119,13127,13153,13159-13168,13184-13186,14096,14651-14657,14691,14693
+  s_b84fe52580c493::t_353c32b3057285 3
+apps/control-plane/wrangler.example.jsonc
+  s_b84fe52580c493::t_38ceb31fa503a2 7,14-15,21,24,28,32-33,35
+  s_b84fe52580c493::t_b9b061fed99297 17-19
+apps/control-plane/test/sqlite-repository.test.ts
+  s_b84fe52580c493::t_b9b061fed99297 13,26,48
+apps/ai-gatekeeper/package.json
+  s_b84fe52580c493::t_38ceb31fa503a2 13-15
+docs/adr/0001-deploy-module-workers-for-platforms.md
+  s_b84fe52580c493::t_b9b061fed99297 36,40-41
+apps/dashboard/README.md
+  s_b84fe52580c493::t_41361d4a5f2b51 33
+apps/control-plane/test/control-plane-app.test.ts
+  s_b84fe52580c493::t_b9b061fed99297 302-303,316-317,319
+scripts/deploy.sh
+  s_b84fe52580c493::t_38ceb31fa503a2 15-29,31,37,40
+package.json
+  s_b84fe52580c493::t_b366f3ef848a6e 5
+apps/tail-worker/wrangler.example.jsonc
+  s_b84fe52580c493::t_38ceb31fa503a2 6-7
+apps/app-router/src/worker-configuration.d.ts
+  s_b84fe52580c493::t_b60d8b4632d8eb 441-442,498-501,531,535,631,3307-3328,3342,3513,3519-3564,11195-11196,11234-11244,11265-11321,12226-12232,12253-12286,12292,13114-13118,13126,13152,13158-13167,13183-13185,14076,14095,14650-14656,14690,14692
+  s_b84fe52580c493::t_353c32b3057285 3
+  s_b84fe52580c493::t_1864bfcf53841f 2,7
+apps/tail-worker/src/worker-configuration.d.ts
+  s_b84fe52580c493::t_353c32b3057285 3
+  s_b84fe52580c493::t_b60d8b4632d8eb 2,438-439,495-498,528,532,628,3304-3325,3339,3510,3516-3561,11192-11193,11231-11241,11262-11318,12223-12229,12250-12283,12289,13111-13115,13123,13149,13155-13164,13180-13182,14073,14092,14647-14653,14687,14689
+apps/control-plane/README.md
+  s_b84fe52580c493::t_b9b061fed99297 150,185,187
+docs/adr/0006-app-router-route-cache.md
+  s_b84fe52580c493::t_b9b061fed99297 9
+apps/control-plane/src/apps/application-manager.ts
+  s_b84fe52580c493::t_b9b061fed99297 147
+apps/dashboard/wrangler.example.jsonc
+  s_b84fe52580c493::t_38ceb31fa503a2 7,13,17
+apps/dashboard/scripts/bundle-skills.js
+  s_b84fe52580c493::t_41361d4a5f2b51 69-70,76
+apps/control-plane/test/wfp-deployer.test.ts
+  s_b84fe52580c493::t_61876534cd3c12 58-59,138
+docs/adr/0008-control-plane-canonical-log-line.md
+  s_b84fe52580c493::t_b9b061fed99297 351
+apps/app-router/package.json
+  s_b84fe52580c493::t_38ceb31fa503a2 9-11
+.gitignore
+  s_b84fe52580c493::t_38ceb31fa503a2 19-24
+  s_b84fe52580c493::t_a67a696b85264b 12-18
+.agents/skills/work-issue/SKILL.md
+  s_b84fe52580c493::t_a67a696b85264b 30-31
+apps/tail-worker/package.json
+  s_b84fe52580c493::t_38ceb31fa503a2 9-10
+apps/app-router/wrangler.example.jsonc
+  s_b84fe52580c493::t_b9b061fed99297 7-10
+  s_b84fe52580c493::t_38ceb31fa503a2 6
+apps/control-plane/src/deploy/wfp-serving-identity.ts
+  s_b84fe52580c493::t_b9b061fed99297 17-18
+apps/control-plane/test/wfp-worker-deployer.test.ts
+  s_b84fe52580c493::t_61876534cd3c12 51-52,132,167,213,249,291,354
+apps/control-plane/src/index.ts
+  s_b84fe52580c493::t_b9b061fed99297 76
+.dockerignore
+  s_b84fe52580c493::t_a67a696b85264b 11-19
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.10",
+  "base_commit_sha": "09d63d9dda5489720f232cfdef0c722ed184165c",
+  "prompts": {},
+  "sessions": {
+    "s_b84fe52580c493": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_08e233ea5ffeeZTUUXT05jDkJi",
+        "model": "gpt-5.6-sol"
+      },
+      "human_author": "Josh Kahn <jkahn@cloudflare.com>"
+    }
+  }
+}
