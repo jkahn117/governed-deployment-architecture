@@ -1,0 +1,26 @@
+.DS_Store
+node_modules/
+dist/
+build/
+.vinext/
+.next/
+.turbo/
+.wrangler/
+.env
+.env.*
+!.env.example
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+*.key
+*.pem
+*.p12
+*.pfx
+# Operator-owned Cloudflare deployment configuration. Keep the starter config tracked.
+apps/ai-gatekeeper/wrangler.jsonc
+apps/app-router/wrangler.jsonc
+apps/control-plane/wrangler.jsonc
+apps/dashboard/wrangler.jsonc
+apps/tail-worker/wrangler.jsonc
+coverage/
+*.tsbuildinfo

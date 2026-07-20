@@ -1,0 +1,23 @@
+# Keep the Docker build context small. The control-plane build runner image only
+# needs the template baseline source (see apps/control-plane/Dockerfile); installed
+# dependencies and build output are regenerated inside the image.
+**/node_modules
+**/.next
+**/.vinext
+**/dist
+**/build
+**/.turbo
+**/.wrangler
+.env
+**/.env
+**/.env.*
+**/.dev.vars
+**/.dev.vars.*
+**/*.key
+**/*.pem
+**/*.p12
+**/*.pfx
+.git
+**/*.tsbuildinfo
+**/coverage
+.DS_Store

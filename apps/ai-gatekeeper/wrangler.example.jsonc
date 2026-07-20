@@ -1,0 +1,42 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "gda-ai-gatekeeper",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-07-06",
+  "vars": {
+    // Platform-owned AI Gateway id. "default" auto-creates on first use if needed.
+    "AI_GATEWAY_ID": "default",
+  },
+  "observability": {
+    "enabled": true,
+  },
+  "exports": {
+    "default": { "type": "worker" },
+    "AiGatekeeperEntrypoint": { "type": "worker" },
+  },
+  "ai": {
+    "binding": "WORKERS_AI",
+  },
+  // AI usage metrics share the prototype app-router WAE dataset. Rows are
+  // separated by the `ai-gatekeeper` service dimension in src/index.ts.
+  "analytics_engine_datasets": [
+    {
+      "binding": "APP_ROUTER_METRICS",
+      "dataset": "gda_app_router_metrics",
+    },
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "AI_QUOTAS",
+        "class_name": "AiQuotaObject",
+      },
+    ],
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["AiQuotaObject"],
+    },
+  ],
+}

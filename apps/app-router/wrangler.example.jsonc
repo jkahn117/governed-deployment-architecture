@@ -1,0 +1,43 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "gda-app-router",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-06-11",
+  // Copy this file to ignored wrangler.jsonc and add account-specific routes there.
+  "vars": {
+    // Suffix after the tenant app slug; must match the wildcard deployment route.
+    "APP_HOST_SUFFIX": "apps.example.com",
+  },
+  // App directory lookup: app-router calls this named entrypoint to resolve app
+  // slug -> WFP User Worker script name without router redeploys.
+  // Route resolution caching (ADR-0006) is handled by Workers Cache on the
+  // AppDirectoryEntrypoint in gda-control-plane, not here. The app-router calls
+  // AppDirectoryEntrypoint.fetch() and receives cached responses automatically.
+  // No cache config is needed on the caller.
+  "services": [
+    {
+      "binding": "APP_DIRECTORY",
+      "service": "gda-control-plane",
+      "entrypoint": "AppDirectoryEntrypoint",
+    },
+  ],
+  "dispatch_namespaces": [
+    {
+      "binding": "USER_WORKERS",
+      "namespace": "gda-production",
+    },
+  ],
+  // Tail Worker attachment: all tail events from app-router (and from User
+  // Workers dispatched through the WFP namespace) are forwarded to gda-tail-worker.
+  // The tail worker parses the WFP script name to extract appId and writes per-app
+  // log entries to the gda_app_logs Analytics Engine dataset.
+  "tail_consumers": [{ "service": "gda-tail-worker" }],
+  // App-router emits prototype business metrics here. The dashboard can query
+  // this dataset globally or group/filter by app_slug for per-app views.
+  "analytics_engine_datasets": [
+    {
+      "binding": "APP_ROUTER_METRICS",
+      "dataset": "gda_app_router_metrics",
+    },
+  ],
+}

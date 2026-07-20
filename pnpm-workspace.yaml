@@ -1,0 +1,21 @@
+packages:
+  - "apps/*"
+  - "packages/*"
+  - "templates/*"
+catalog:
+  wrangler: ^4.111.0
+allowBuilds:
+  '@google/genai': false
+  '@mongodb-js/zstd': false
+  core-js-pure: false
+  esbuild: false
+  node-liblzma: false
+  protobufjs: false
+  sharp: false
+  unrs-resolver: false
+  workerd: true
+minimumReleaseAgeExclude:
+  - vinext@0.1.0
+  - '@cloudflare/workers-types@4.20260621.1'
+  - miniflare@4.20260710.0
+  - wrangler@4.111.0

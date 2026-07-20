@@ -1,0 +1,23 @@
+{
+  "name": "@gda/app-router",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Prototype router for deployed governed apps in Workers for Platforms.",
+  "scripts": {
+    "build": "tsc --noEmit",
+    "dev": "wrangler dev -c wrangler.example.jsonc --local --port 8789",
+    "deploy": "wrangler deploy -c wrangler.jsonc",
+    "types": "wrangler types src/worker-configuration.d.ts --strict-vars=false -c wrangler.example.jsonc",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@gda/contracts": "workspace:*",
+    "@workers-powertools/metrics": "^0.4.0"
+  },
+  "devDependencies": {
+    "@types/node": "25.9.2",
+    "typescript": "6.0.3",
+    "wrangler": "catalog:"
+  }
+}

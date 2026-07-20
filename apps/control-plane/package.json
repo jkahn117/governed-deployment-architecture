@@ -1,0 +1,45 @@
+{
+  "name": "@gda/control-plane",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Governed deployment control plane service shell.",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "build": "tsc --noEmit",
+    "bootstrap:template-repos": "tsx scripts/bootstrap-template-repos.ts",
+    "dev": "wrangler dev -c wrangler.example.jsonc --local --port 8787 --var ENABLE_DEV_IDENTITY:true",
+    "ensure:artifacts-push-subscription": "tsx scripts/ensure-artifacts-repo-push-subscription.ts",
+    "smoke": "tsx smoke/control-plane.smoke.ts",
+    "smoke:live": "CONTROL_PLANE_URL=http://localhost:8787 tsx smoke/control-plane.smoke.ts",
+    "smoke:live:artifacts": "CONTROL_PLANE_URL=http://localhost:8787 GDA_SMOKE_USE_ARTIFACTS_SHIM=true tsx smoke/control-plane.smoke.ts",
+    "start": "wrangler dev -c wrangler.example.jsonc --local --port 8787 --var ENABLE_DEV_IDENTITY:true",
+    "test": "vitest run",
+    "types": "wrangler types src/worker-configuration.d.ts --strict-vars=false -c wrangler.example.jsonc",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@cloudflare/sandbox": "0.12.1",
+    "@gda/build-lifecycle": "workspace:*",
+    "@gda/contracts": "workspace:*",
+    "@gda/operations": "workspace:*",
+    "@gda/policy": "workspace:*",
+    "@gda/template-registry": "workspace:*",
+    "@modelcontextprotocol/sdk": "latest",
+    "@workers-powertools/hono": "^0.4.0",
+    "@workers-powertools/logger": "^0.2.0",
+    "agents": "latest",
+    "hono": "4.12.24",
+    "jose": "6.2.3",
+    "zod": "4.4.3"
+  },
+  "devDependencies": {
+    "@types/node": "25.9.2",
+    "tsx": "^4.21.0",
+    "vitest": "^4.1.8",
+    "wrangler": "catalog:"
+  }
+}

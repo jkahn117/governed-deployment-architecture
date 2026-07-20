@@ -1,0 +1,26 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "jsx": "react-jsx",
+    "rootDir": ".",
+    // This is a Vite/vinext bundler app, so override the repo-wide NodeNext
+    // resolution (meant for Node/Worker packages) with bundler resolution. That
+    // enables extensionless imports, package `exports` subpaths (e.g.
+    // `next/headers`), and `@/*` path aliases as shadcn/Vite expect.
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    // shadcn / app-code import alias; `@/*` resolves to the dashboard `src/` tree.
+    "paths": {
+      "@/*": ["./src/*"]
+    }
+  },
+  "include": [
+    "app/**/*.ts",
+    "app/**/*.tsx",
+    "src/**/*.ts",
+    "src/**/*.tsx",
+    "worker/**/*.ts",
+    "next-env.d.ts",
+    "worker-configuration.d.ts"
+  ]
+}

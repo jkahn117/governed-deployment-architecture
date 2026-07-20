@@ -1,0 +1,35 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "gda-dashboard",
+  "main": "./worker/index.ts",
+  "compatibility_date": "2026-06-09",
+  "compatibility_flags": ["nodejs_compat"],
+  // Copy this file to ignored wrangler.jsonc and add account-specific routes there.
+  "vars": {
+    // Public origin of the app router, used to render the fixed path-based app
+    // URL (`<origin>/apps/<slug>/`) before any deployment exists. Mirrors the
+    // control plane's APP_ROUTER_BASE_URL so the dashboard and deployer agree on
+    // the served URL shape. Falls back to the stub host in code when unset.
+    "APP_ROUTER_BASE_URL": "https://apps.example.com",
+    // Non-secret WAE query settings for dashboard metrics. Set
+    // CLOUDFLARE_API_TOKEN as a Worker secret with Account Analytics Read.
+    "APP_ROUTER_METRICS_DATASET": "gda_app_router_metrics",
+    "CLOUDFLARE_ACCOUNT_ID": "",
+  },
+  // Static client assets emitted by `vinext build` (App Router browser bundle).
+  "assets": {
+    "directory": "dist/client",
+    "not_found_handling": "none",
+    "binding": "ASSETS",
+  },
+  // Server-side seam to the control plane: the dashboard never calls the control
+  // plane from the browser. Server code reads `env.CONTROL_PLANE` (a Worker-to-
+  // Worker service binding) and forwards the caller's Access JWT / dev headers,
+  // keeping a single trust boundary and the API origin off the client.
+  "services": [
+    {
+      "binding": "CONTROL_PLANE",
+      "service": "gda-control-plane",
+    },
+  ],
+}

@@ -1,0 +1,28 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "gda-tail-worker",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-06-11",
+  // Copy this file to ignored wrangler.jsonc before deploying. Tail Workers do
+  // not handle HTTP requests; they receive tail events from the
+  // target Worker (gda-app-router) and write log entries to Analytics Engine.
+  // No routes or workers_dev needed.
+  "workers_dev": false,
+  // App-level log storage. Each log entry from a dispatched User Worker is written
+  // here so the dashboard can query recent logs per app via WAE SQL.
+  //
+  // WAE schema for gda_app_logs (positional — do not reorder without updating
+  // the getAppLogs handler's SQL query):
+  //   blob1: appId          — the app id parsed from the WFP script name
+  //   blob2: message        — log message text (console.log args joined, or exception message)
+  //   blob3: level          — log level string ("log", "error", "warn", "info", "debug")
+  //   blob4: outcome        — tail event outcome ("ok", "exception", "exceededCpu", etc.)
+  //   double1: timestampMs  — log entry timestamp in milliseconds since epoch
+  //   index1: appId         — repeated as the WAE index field for efficient per-app filtering
+  "analytics_engine_datasets": [
+    {
+      "binding": "APP_LOGS",
+      "dataset": "gda_app_logs",
+    },
+  ],
+}

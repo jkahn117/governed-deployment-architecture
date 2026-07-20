@@ -1,0 +1,67 @@
+/* Minimal, dependency-free styling for the worker-app starter UI. */
+:root {
+  color-scheme: light dark;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+body {
+  margin: 0;
+  background: #0f172a;
+  color: #e2e8f0;
+}
+
+.catalog {
+  max-width: 64rem;
+  margin: 0 auto;
+  padding: 3rem 1.5rem;
+}
+
+.catalog-header h1 {
+  margin: 0 0 0.5rem;
+  font-size: 2rem;
+}
+
+.catalog-header p {
+  margin: 0 0 2rem;
+  color: #94a3b8;
+}
+
+.catalog-status {
+  color: #94a3b8;
+}
+
+.catalog-error {
+  color: #f87171;
+}
+
+.product-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr));
+  gap: 1rem;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.product-card {
+  background: #1e293b;
+  border: 1px solid #334155;
+  border-radius: 0.75rem;
+  padding: 1.25rem;
+}
+
+.product-card h2 {
+  margin: 0 0 0.5rem;
+  font-size: 1.125rem;
+}
+
+.product-description {
+  margin: 0 0 1rem;
+  color: #cbd5e1;
+}
+
+.product-price {
+  margin: 0;
+  font-weight: 600;
+  color: #4ade80;
+}

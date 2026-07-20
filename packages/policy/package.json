@@ -1,0 +1,22 @@
+{
+  "name": "@gda/policy",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Pure policy and quota evaluators for governed deployment control-plane decisions.",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "build": "tsc --noEmit",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@gda/contracts": "workspace:*"
+  },
+  "devDependencies": {
+    "vitest": "^4.1.8"
+  }
+}

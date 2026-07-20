@@ -1,0 +1,7 @@
+{
+  "name": "@gda/db",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Persistence package shell for governed deployment records."
+}

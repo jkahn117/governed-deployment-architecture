@@ -1,0 +1,31 @@
+{
+  // Worker config for the worker-app starter.
+  //
+  // This file declares the tenant Worker's shape for LOCAL development with the
+  // Cloudflare Vite plugin only. The governed control plane does NOT deploy with
+  // this file: at promotion the platform publishes the built artifact into the
+  // shared Workers-for-Platforms dispatch namespace and injects the assets and
+  // D1 bindings itself (the platform owns the D1 database id and binding).
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "worker-app-starter",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-06-15",
+  // The Vite plugin builds the SPA and serves it through this assets binding.
+  // run_worker_first is false so static assets are served directly and the Hono
+  // Worker only runs for non-asset routes (the /api/* surface + SPA fallback).
+  "assets": {
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application"
+  },
+  // Local-dev D1 binding. The binding NAME (`DB`) is the platform contract the
+  // tenant Worker codes against; the platform provisions the real database and
+  // binds it under this name at deploy. The local database_id is a placeholder
+  // used only by `wrangler dev`/`wrangler d1` against a local database.
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "worker-app-starter",
+      "database_id": "local-worker-app-starter"
+    }
+  ]
+}
