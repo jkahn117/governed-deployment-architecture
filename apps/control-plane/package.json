@@ -32,7 +32,7 @@
     "@workers-powertools/hono": "^0.4.0",
     "@workers-powertools/logger": "^0.2.0",
     "agents": "latest",
-    "hono": "4.12.24",
+    "hono": "^4.12.32",
     "jose": "6.2.3",
     "zod": "4.4.3"
   },

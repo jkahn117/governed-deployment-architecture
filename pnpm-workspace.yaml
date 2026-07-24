@@ -3,7 +3,7 @@ packages:
   - "packages/*"
   - "templates/*"
 catalog:
-  wrangler: ^4.111.0
+  wrangler: ^4.114.0
 allowBuilds:
   '@google/genai': false
   '@mongodb-js/zstd': false
@@ -14,8 +14,19 @@ allowBuilds:
   sharp: false
   unrs-resolver: false
   workerd: true
+overrides:
+  postcss: 8.5.22
+  brace-expansion: 5.0.8
+  body-parser: 2.3.0
+  "@hono/node-server": 2.0.11
+  fast-uri: 3.1.4
+  sharp: 0.35.3
 minimumReleaseAgeExclude:
   - vinext@0.1.0
   - '@cloudflare/workers-types@4.20260621.1'
   - miniflare@4.20260710.0
   - wrangler@4.111.0
+  - hono@4.12.32
+  - '@cloudflare/vite-plugin@1.47.0'
+  - miniflare@4.20260722.0
+  - wrangler@4.114.0
