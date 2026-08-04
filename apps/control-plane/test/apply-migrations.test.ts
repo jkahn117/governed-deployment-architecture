@@ -1,12 +1,12 @@
 import type { ArtifactIdentity } from "@gda/contracts";
 import { describe, expect, it } from "vitest";
 
-import type { ArtifactStore } from "../src/built-artifacts/artifact-store.js";
+import type { ArtifactStore } from "../src/platforms/artifact-store.js";
 import {
   createCloudflareD1MigrationApplier,
   extractMigrationsFromArtifact,
-} from "../src/orchestrator/apply-migrations.js";
-import type { WfpAssetFile } from "../src/deploy/wfp-deployer.js";
+} from "../src/platforms/apply-migrations.js";
+import type { WfpAssetFile } from "../src/platforms/deploy/wfp-deployer.js";
 
 const artifactIdentity: ArtifactIdentity = {
   artifactsNamespace: "gda",
@@ -83,7 +83,7 @@ describe("createCloudflareD1MigrationApplier", () => {
       ],
     });
 
-    await applier.apply({ databaseId: "db-uuid-123", artifactIdentity });
+    await applier.apply({ appId: "app-1", databaseId: "db-uuid-123", artifactIdentity });
 
     const sqls = sentBodies.map((body) => body.sql);
     // Tracking table ensured, applied set read, then only the new migration runs
@@ -116,7 +116,7 @@ describe("createCloudflareD1MigrationApplier", () => {
       ],
     });
 
-    await applier.apply({ databaseId: "db-uuid-123", artifactIdentity });
+    await applier.apply({ appId: "app-1", databaseId: "db-uuid-123", artifactIdentity });
     expect(called).toBe(false);
   });
 
@@ -128,7 +128,7 @@ describe("createCloudflareD1MigrationApplier", () => {
     });
 
     await expect(
-      applier.apply({ databaseId: "db-uuid-123", artifactIdentity }),
+      applier.apply({ appId: "app-1", databaseId: "db-uuid-123", artifactIdentity }),
     ).rejects.toThrow("migration apply: artifact archive not found: manifest-hash-123");
   });
 });

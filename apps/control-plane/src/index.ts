@@ -9,19 +9,20 @@ import {
   resolveAppRouteFetch,
 } from "./apps/app-directory.js";
 import { authorizeBuildSessionAgentRequest } from "./builds/authorize-build-session-agent.js";
-import { createControlPlaneApp } from "./http/app.js";
-import { resolveControlPlaneRepository } from "./persistence/resolve-repository.js";
+import { createControlPlaneApp } from "./api/app.js";
 import { handleArtifactsPushQueueBatch } from "./builds/artifacts-push-queue.js";
+import { compose } from "./compose.js";
 
 // Re-export the Sandbox container-backed Durable Object so Wrangler can bind the
 // build runner execution environment declared in wrangler.jsonc.
 export { Sandbox } from "@cloudflare/sandbox";
-export { createControlPlaneApp } from "./http/app.js";
-export { createInMemoryControlPlaneRepository } from "./persistence/repository.js";
+export { createControlPlaneApp } from "./api/app.js";
+export { createInMemoryControlPlaneRepository } from "./platforms/repository/repository.js";
 export { BuildSessionObject } from "./builds/build-session-object.js";
 export { CanonicalBuildWorkflow } from "./builds/canonical-build-workflow.js";
+export { ArchiveAppWorkflow } from "./apps/archive/archive-app-workflow.js";
 // Re-export the shared-store Durable Object so Wrangler can bind it (Step 3).
-export { ControlPlaneStoreObject } from "./persistence/control-plane-store-object.js";
+export { ControlPlaneStoreObject } from "./platforms/repository/control-plane-store-object.js";
 
 /**
  * Service-binding RPC entrypoint for app-router route discovery.
@@ -36,24 +37,33 @@ export class AppDirectoryEntrypoint extends WorkerEntrypoint<Env> {
    * slug -> WFP script name read on this named entrypoint (ADR-0006).
    */
   override async fetch(request: Request): Promise<Response> {
+    const services = await compose(this.env);
+    if (services === undefined) {
+      return new Response("control plane services unavailable", { status: 503 });
+    }
     return resolveAppRouteFetch({
-      repository: resolveControlPlaneRepository(this.env),
+      repository: services.repository,
       request,
     });
   }
 
-  resolveAppRoute(slug: string): Promise<AppRouteResolutionResponse | undefined> {
-    return resolveAppRoute({
-      repository: resolveControlPlaneRepository(this.env),
+  async resolveAppRoute(slug: string): Promise<AppRouteResolutionResponse | undefined> {
+    const services = await compose(this.env);
+    if (services === undefined) {
+      return undefined;
+    }
+    const result = await resolveAppRoute({
+      repository: services.repository,
       slug,
     });
+    return result.status === "found" ? result.resolution : undefined;
   }
 
   /** Purges this entrypoint's Workers Cache route tag after a successful promotion. */
   async purgeAppRoute(slug: string): Promise<void> {
     const slugResult = appSlugSchema.parse(slug);
 
-    this.ctx.waitUntil(cache.purge({ tags: [createAppRouteCacheTag(slugResult)] }));
+    await cache.purge({ tags: [createAppRouteCacheTag(slugResult)] });
   }
 }
 
@@ -66,7 +76,7 @@ export class AppDirectoryEntrypoint extends WorkerEntrypoint<Env> {
  * Durable Object) so the fetch handler and the canonical-build Workflow read and
  * write the same cross-isolate store.
  */
-export const app = createControlPlaneApp(resolveControlPlaneRepository);
+export const app = createControlPlaneApp();
 
 export default {
   async fetch(request, env, executionContext) {
@@ -80,28 +90,48 @@ export default {
       return sandboxResponse;
     }
 
-    // Agents SDK routes build-session clients to the live BuildSessionObject state.
-    const agentResponse = await routeAgentRequest(request, env, {
-      onBeforeConnect: (agentRequest, agentRoute) => authorizeBuildSessionAgentRequest({
-        request: agentRequest,
-        env,
-        repository: resolveControlPlaneRepository(env),
-        agentRoute,
-      }),
-      onBeforeRequest: (agentRequest, agentRoute) => authorizeBuildSessionAgentRequest({
-        request: agentRequest,
-        env,
-        repository: resolveControlPlaneRepository(env),
-        agentRoute,
-      }),
-    });
-    return agentResponse ?? app.fetch(request, env, executionContext);
+    // Compose all Cloudflare bindings into Services once for this request.
+    // The repository middleware inside the Hono app will compose again for
+    // /operations/* routes, but the agent route path needs services here.
+    const services = await compose(env);
+
+    // Agent authorization needs a repository; if compose could not resolve
+    // services (env is not a record), there is nothing to authorize against.
+    // Fall through to app.fetch, whose middleware will also return 503.
+    if (services !== undefined) {
+      const agentResponse = await routeAgentRequest(request, env, {
+        onBeforeConnect: (agentRequest, agentRoute) => authorizeBuildSessionAgentRequest({
+          request: agentRequest,
+          env,
+          repository: services.repository,
+          agentRoute,
+        }),
+        onBeforeRequest: (agentRequest, agentRoute) => authorizeBuildSessionAgentRequest({
+          request: agentRequest,
+          env,
+          repository: services.repository,
+          agentRoute,
+        }),
+      });
+      if (agentResponse !== null) {
+        return agentResponse;
+      }
+    }
+
+    return app.fetch(request, env, executionContext);
   },
   async queue(batch, env): Promise<void> {
+    // Compose services once for the batch; the queue handler receives
+    // Services instead of env so no queue code imports bindings.ts.
+    const services = await compose(env);
+    if (services === undefined) {
+      throw new Error("control plane services could not be resolved for queue batch");
+    }
+
     // Consumes both real Artifacts push events and the local smoke-test mock shape.
     await handleArtifactsPushQueueBatch({
-      repository: resolveControlPlaneRepository(env),
-      env,
+      repository: services.repository,
+      services,
       messages: batch.messages,
     });
   },

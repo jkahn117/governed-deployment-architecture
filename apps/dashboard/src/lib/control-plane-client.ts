@@ -1,23 +1,8 @@
 import { env } from "cloudflare:workers";
 import { headers } from "next/headers";
-import type {
-  ApproveBuildResponse,
-  CreateAppResponse,
-  DiffAppSourceResponse,
-  EnqueueMockArtifactsPushResponse,
-  GetAppDeploymentInstructionsResponse,
-  GetAppLogsResponse,
-  GetCurrentBuildForAppResponse,
-  GetPlatformOverviewResponse,
-  GetTenantAiUsageMetricsResponse,
-  GetTenantQuotaUsageResponse,
-  ListAppPolicyDecisionsResponse,
-  ListAppVersionsResponse,
-  ListAppsResponse,
-  PrepareSourceRepositoryResponse,
-  QueryAppDatabaseResponse,
-} from "@gda/contracts";
+import type { OperationId, OperationRequest, OperationResponse } from "@gda/operations";
 
+import { invokeCatalogOperation } from "@/lib/catalog-operation";
 import type { DashboardAppSummary } from "@/lib/mock-apps";
 
 /**
@@ -50,6 +35,10 @@ export type ControlPlaneResult<T> =
   | { ok: true; status: number; data: T }
   | { ok: false; status: number; error: string };
 
+type DashboardOperationResult<Id extends OperationId> = Promise<
+  ControlPlaneResult<OperationResponse<Id>>
+>;
+
 // Prototype default app created by the dashboard bootstrap flow. One app per
 // tenant keeps the live demo path explicit until product app creation exists.
 export const defaultTenantApp = {
@@ -80,71 +69,26 @@ async function buildForwardedHeaders(): Promise<Headers> {
 
 // Invokes a single `/operations/*` endpoint over the service binding. The
 // hostname is arbitrary for a Worker-to-Worker binding; routing is path-based.
-async function callOperation<T>(
-  operation: string,
-  body: Record<string, unknown>,
-): Promise<ControlPlaneResult<T>> {
-  const forwardedHeaders = await buildForwardedHeaders();
-
-  let response: Response;
+async function callOperation<Id extends OperationId>(
+  operationId: Id,
+  body: OperationRequest<Id>,
+): DashboardOperationResult<Id> {
   try {
-    response = await env.CONTROL_PLANE.fetch(
-      new Request(`https://control-plane/operations/${operation}`, {
-        method: "POST",
-        headers: forwardedHeaders,
-        body: JSON.stringify(body),
-      }),
-    );
+    return await invokeCatalogOperation(operationId, body, async (validatedBody) => {
+      const forwardedHeaders = await buildForwardedHeaders();
+      return env.CONTROL_PLANE.fetch(
+        new Request(`https://control-plane/operations/${operationId}`, {
+          method: "POST",
+          headers: forwardedHeaders,
+          body: JSON.stringify(validatedBody),
+        }),
+      );
+    });
   } catch (cause) {
-    // Binding unavailable (e.g. control plane not running in local dev).
+    // Preserve the existing renderable binding failure behavior at status 0.
     const message = cause instanceof Error ? cause.message : "control plane unreachable";
     return { ok: false, status: 0, error: message };
   }
-
-  const rawBody = await response.text();
-  const parsedBody = parseControlPlaneBody(rawBody);
-
-  if (!response.ok) {
-    const error = readControlPlaneError(parsedBody) ?? `control plane returned ${response.status}`;
-    return { ok: false, status: response.status, error };
-  }
-
-  return { ok: true, status: response.status, data: parsedBody as T };
-}
-
-function parseControlPlaneBody(rawBody: string): unknown {
-  if (rawBody.length === 0) {
-    return undefined;
-  }
-
-  try {
-    return JSON.parse(rawBody);
-  } catch {
-    // Some failures (for example, an older bound control-plane Worker without a
-    // newly added operation) can return plain text. Treat that as error data so
-    // server-rendered dashboard pages display their failure card instead of
-    // throwing during render.
-    return { error: { message: rawBody } };
-  }
-}
-
-function readControlPlaneError(parsedBody: unknown): string | undefined {
-  if (typeof parsedBody !== "object" || parsedBody === null || !("error" in parsedBody)) {
-    return undefined;
-  }
-
-  const error = (parsedBody as { error: unknown }).error;
-
-  if (typeof error === "string") {
-    return error;
-  }
-
-  if (typeof error === "object" && error !== null && "message" in error) {
-    const message = (error as { message: unknown }).message;
-    return typeof message === "string" ? message : undefined;
-  }
-
-  return undefined;
 }
 
 // Enumerates the tenant's apps via the real control-plane endpoint. The full App
@@ -164,13 +108,18 @@ export async function listApps(): Promise<DashboardAppSummary[]> {
     slug: app.slug,
     name: app.name,
     publicUrl: buildFixedAppUrl(app.slug),
+    status: app.status,
+    ...(app.archivedAt === undefined ? {} : { archivedAt: app.archivedAt }),
+    ...(app.archiveCleanup === undefined
+      ? {}
+      : { archiveCleanup: app.archiveCleanup }),
   }));
 }
 
 // Returns the raw control-plane list result for write orchestration paths that
 // need to distinguish an empty tenant from an unreachable/unauthorized API.
-export async function listAppsResult(): Promise<ControlPlaneResult<ListAppsResponse>> {
-  return callOperation<ListAppsResponse>("listApps", {});
+export async function listAppsResult(): DashboardOperationResult<"listApps"> {
+  return callOperation("listApps", {});
 }
 
 // Builds the fixed public app URL from the app record's slug. The app is served
@@ -195,8 +144,8 @@ export function buildFixedAppUrl(appSlug: string): string {
 // single-read endpoint that only needs an app id.
 export async function getAppDeploymentInstructions(
   appId: string,
-): Promise<ControlPlaneResult<GetAppDeploymentInstructionsResponse>> {
-  return callOperation<GetAppDeploymentInstructionsResponse>(
+): DashboardOperationResult<"getAppDeploymentInstructions"> {
+  return callOperation(
     "getAppDeploymentInstructions",
     { appId },
   );
@@ -208,8 +157,8 @@ export async function getAppDeploymentInstructions(
 // mock source coordinates to find a build.
 export async function getCurrentBuildForApp(
   appId: string,
-): Promise<ControlPlaneResult<GetCurrentBuildForAppResponse>> {
-  return callOperation<GetCurrentBuildForAppResponse>("getCurrentBuildForApp", {
+): DashboardOperationResult<"getCurrentBuildForApp"> {
+  return callOperation("getCurrentBuildForApp", {
     appId,
   });
 }
@@ -219,22 +168,30 @@ export async function getCurrentBuildForApp(
 // do not assert an admin role locally.
 export async function getPlatformOverview(
   horizon: "1h" | "24h" | "7d" | "30d",
-): Promise<ControlPlaneResult<GetPlatformOverviewResponse>> {
-  return callOperation<GetPlatformOverviewResponse>("getPlatformOverview", { horizon });
+): DashboardOperationResult<"getPlatformOverview"> {
+  return callOperation("getPlatformOverview", { horizon });
 }
 
-// The dashboard's ONLY write: a verified human promotes a preview-ready build to
+// A verified human promotes a preview-ready build to
 // deployment. Identity is resolved server-side from the forwarded Access token.
 export async function approveBuild(
   buildAttemptId: string,
-): Promise<ControlPlaneResult<ApproveBuildResponse>> {
-  return callOperation<ApproveBuildResponse>("approveBuild", { buildAttemptId });
+): DashboardOperationResult<"approveBuild"> {
+  return callOperation("approveBuild", { buildAttemptId });
+}
+
+// Irreversibly archives a tenant app. Repeating this operation is also the
+// control-plane contract for restarting failed cleanup.
+export async function archiveApp(
+  appId: string,
+): DashboardOperationResult<"archiveApp"> {
+  return callOperation("archiveApp", { appId });
 }
 
 // Creates the prototype tenant app. Tenancy is still resolved by the control
 // plane; the dashboard only supplies app/template facts.
-export async function createDefaultTenantApp(): Promise<ControlPlaneResult<CreateAppResponse>> {
-  return callOperation<CreateAppResponse>("createApp", {
+export async function createDefaultTenantApp(): DashboardOperationResult<"createApp"> {
+  return callOperation("createApp", {
     name: defaultTenantApp.name,
     slug: defaultTenantApp.slug,
     templateId: defaultTenantApp.templateId,
@@ -250,24 +207,24 @@ export async function createDefaultTenantApp(): Promise<ControlPlaneResult<Creat
 export async function queryAppDatabase(
   appId: string,
   sql: string,
-): Promise<ControlPlaneResult<QueryAppDatabaseResponse>> {
-  return callOperation<QueryAppDatabaseResponse>("queryAppDatabase", { appId, sql });
+): DashboardOperationResult<"queryAppDatabase"> {
+  return callOperation("queryAppDatabase", { appId, sql });
 }
 
 // Reads the last 20 policy decisions for an app, newest-first. Used by the
 // dashboard Policy tab to surface governance audit history for reviewers.
 export async function listAppPolicyDecisions(
   appId: string,
-): Promise<ControlPlaneResult<ListAppPolicyDecisionsResponse>> {
-  return callOperation<ListAppPolicyDecisionsResponse>("listAppPolicyDecisions", { appId });
+): DashboardOperationResult<"listAppPolicyDecisions"> {
+  return callOperation("listAppPolicyDecisions", { appId });
 }
 
 // Lists retained AppVersions (source commit history) for the Diff tab. Newest
 // first; includes path-level source summaries when the producing build recorded them.
 export async function listAppVersions(
   appId: string,
-): Promise<ControlPlaneResult<ListAppVersionsResponse>> {
-  return callOperation<ListAppVersionsResponse>("listAppVersions", { appId });
+): DashboardOperationResult<"listAppVersions"> {
+  return callOperation("listAppVersions", { appId });
 }
 
 // True base..head source file contents for the Diff tab (Pierre renderer).
@@ -276,8 +233,8 @@ export async function diffAppSource(
   appId: string,
   baseAppVersionId: string,
   headAppVersionId: string,
-): Promise<ControlPlaneResult<DiffAppSourceResponse>> {
-  return callOperation<DiffAppSourceResponse>("diffAppSource", {
+): DashboardOperationResult<"diffAppSource"> {
+  return callOperation("diffAppSource", {
     appId,
     baseAppVersionId,
     headAppVersionId,
@@ -289,8 +246,8 @@ export async function diffAppSource(
 // unchanged so the badge reflects recent activity rather than all-time totals.
 export async function getTenantAiUsageMetrics(
   horizon: "1h" | "24h" | "7d" | "30d" = "24h",
-): Promise<ControlPlaneResult<GetTenantAiUsageMetricsResponse>> {
-  return callOperation<GetTenantAiUsageMetricsResponse>(
+): DashboardOperationResult<"getTenantAiUsageMetrics"> {
+  return callOperation(
     "getTenantAiUsageMetrics",
     { horizon },
   );
@@ -298,17 +255,15 @@ export async function getTenantAiUsageMetrics(
 
 // Reads current usage vs. limit for each tracked tenant quota dimension.
 // Used by the quota footer on all pages; tenant is resolved server-side.
-export async function getTenantQuotaUsage(): Promise<
-  ControlPlaneResult<GetTenantQuotaUsageResponse>
-> {
-  return callOperation<GetTenantQuotaUsageResponse>("getTenantQuotaUsage", {});
+export async function getTenantQuotaUsage(): DashboardOperationResult<"getTenantQuotaUsage"> {
+  return callOperation("getTenantQuotaUsage", {});
 }
 
 // Prepares the app's Artifacts-backed source repository before the first push.
 export async function prepareSourceRepository(
   appId: string,
-): Promise<ControlPlaneResult<PrepareSourceRepositoryResponse>> {
-  return callOperation<PrepareSourceRepositoryResponse>(
+): DashboardOperationResult<"prepareSourceRepository"> {
+  return callOperation(
     "prepareSourceRepository",
     { appId },
   );
@@ -319,16 +274,26 @@ export async function prepareSourceRepository(
 // (50). Tenant isolation is enforced server-side; the dashboard forwards identity.
 export async function getAppLogs(
   appId: string,
-): Promise<ControlPlaneResult<GetAppLogsResponse>> {
-  return callOperation<GetAppLogsResponse>("getAppLogs", { appId });
+): DashboardOperationResult<"getAppLogs"> {
+  return callOperation("getAppLogs", { appId });
+}
+
+// Reads the platform-synthesized wrangler config persisted on the latest
+// deployment. Shows what the platform actually deployed on the tenant's behalf
+// (bindings, compatibility flags, observability, tags). Used by the dashboard
+// Config tab. Tenant isolation enforced server-side; identity is forwarded.
+export async function getAppConfig(
+  appId: string,
+): DashboardOperationResult<"getAppConfig"> {
+  return callOperation("getAppConfig", { appId });
 }
 
 // Enqueues the first mock Artifacts push used by the live prototype before real
 // Artifacts events are wired to the queue.
 export async function enqueueDefaultArtifactsPush(
   appId: string,
-): Promise<ControlPlaneResult<EnqueueMockArtifactsPushResponse>> {
-  return callOperation<EnqueueMockArtifactsPushResponse>(
+): DashboardOperationResult<"enqueueMockArtifactsPush"> {
+  return callOperation(
     "enqueueMockArtifactsPush",
     {
       appId,

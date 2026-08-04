@@ -1,11 +1,11 @@
 import type { ArtifactIdentity } from "@gda/contracts";
 import { describe, expect, it } from "vitest";
 
-import type { ArtifactStore } from "../src/built-artifacts/artifact-store.js";
+import type { ArtifactStore } from "../src/platforms/artifact-store.js";
 import {
   createWfpWorkerDeployer,
   type WfpWorkerClient,
-} from "../src/deploy/wfp-worker-deployer.js";
+} from "../src/platforms/deploy/wfp-worker-deployer.js";
 
 const artifactIdentity: ArtifactIdentity = {
   artifactsNamespace: "gda",
@@ -64,6 +64,30 @@ describe("WfpWorkerDeployer", () => {
       scriptName: "quiet-panda-1234abcd",
       url: "https://catalog.gda-app-router.workers.dev/",
     });
+
+    // The sanitized config is returned for persistence on the Deployment record.
+    // The asset JWT must be stripped (it is a short-lived upload credential).
+    expect(result).toMatchObject({
+      wfpDeployedConfig: {
+        main_module: "_worker.js",
+        compatibility_date: "2026-06-15",
+        observability: { enabled: true },
+        assets: { config: { not_found_handling: "single-page-application" } },
+        bindings: [
+          { type: "assets", name: "ASSETS" },
+          { type: "d1", name: "DB", id: "db-uuid-123" },
+        ],
+        tags: [
+          "tenant:tenant-1",
+          "app_id:app-1",
+          "app_name:quiet-panda-1234abcd",
+        ],
+      },
+    });
+    // Verify the JWT is NOT present in the persisted config.
+    if (result.status === "succeeded" && result.wfpDeployedConfig) {
+      expect("jwt" in result.wfpDeployedConfig.assets).toBe(false);
+    }
 
     // The worker module must NOT be uploaded as a static asset.
     expect(wfpClient.calls[0]).toEqual({

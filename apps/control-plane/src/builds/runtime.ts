@@ -1,25 +1,12 @@
-import { templateVersions } from "@gda/template-registry";
 import type { CanonicalBuildWorkflowPayload } from "@gda/build-lifecycle";
+
+import { resolveBuildSession, type Services, type BuildSessionObjectStub } from "../compose.js";
+import type { ArtifactStore } from "../platforms/artifact-store.js";
+import type { BuildRunner } from "../platforms/build-runner/build-runner.js";
+import type { DeployerForTarget } from "../platforms/deploy/deployer.js";
+import type { ControlPlaneRepository } from "../platforms/repository/repository.js";
+import type { AppCapabilities } from "../platforms/app-capabilities.js";
 import type { AppRouteCacheInvalidator } from "./types.js";
-import type { ArtifactStore } from "../built-artifacts/artifact-store.js";
-import type { BuildRunner } from "../build-runner/build-runner.js";
-import {
-  getAppDirectoryEntrypoint,
-  getBuildSessionNamespace,
-  type BuildSessionObjectStub,
-} from "../bindings.js";
-import type { Deployer } from "../deploy/deployer.js";
-import type { ControlPlaneRepository } from "../persistence/repository.js";
-import { resolveControlPlaneRepository } from "../persistence/resolve-repository.js";
-import { resolveMigrationApplier, type MigrationApplier } from "../orchestrator/apply-migrations.js";
-import { resolveArtifactStore } from "../orchestrator/resolve-artifact-store.js";
-import { resolveBuildRunner } from "../orchestrator/resolve-build-runner.js";
-import { resolveDeployer } from "../orchestrator/resolve-deployer.js";
-import { resolveDatabaseProvisioner, type DatabaseProvisioner } from "../orchestrator/provisioners/d1.js";
-import {
-  resolveAiCapabilityProvisioner,
-  type AiCapabilityProvisioner,
-} from "../orchestrator/provisioners/ai-gateway.js";
 
 type BaseWorkflowRuntime = {
   repository: ControlPlaneRepository;
@@ -29,73 +16,66 @@ type BaseWorkflowRuntime = {
 
 /** Resolves dependencies shared by Workflow failure/timeout steps. */
 export async function resolveFailureStepRuntime(
-  env: unknown,
+  services: Services | undefined,
   payload: CanonicalBuildWorkflowPayload,
 ): Promise<BaseWorkflowRuntime | undefined> {
-  const buildSessionNamespace = getBuildSessionNamespace(env);
+  // The build session is payload-keyed (by buildAttemptId), not env-global.
+  // resolveBuildSession extracts it from the namespace on Services.
+  const buildSession = resolveBuildSession(services, payload);
 
-  if (buildSessionNamespace === undefined) {
+  if (buildSession === undefined || services === undefined) {
     return undefined;
   }
 
   return {
-    repository: resolveControlPlaneRepository(env),
-    runner: await resolveBuildRunner(env),
-    buildSession: buildSessionNamespace.getByName(payload.buildAttemptId),
+    repository: services.repository,
+    runner: services.buildRunner,
+    buildSession,
   };
 }
 
 /** Resolves the execution dependencies needed by the build step. */
 export async function resolveBuildStepRuntime(
-  env: unknown,
+  services: Services | undefined,
   payload: CanonicalBuildWorkflowPayload,
 ): Promise<(BaseWorkflowRuntime & { artifactStore: ArtifactStore }) | undefined> {
-  const runtime = await resolveFailureStepRuntime(env, payload);
+  const runtime = await resolveFailureStepRuntime(services, payload);
 
-  if (runtime === undefined) {
+  if (runtime === undefined || services === undefined) {
     return undefined;
   }
 
   return {
     ...runtime,
-    artifactStore: resolveArtifactStore(env),
+    artifactStore: services.artifactStore,
   };
 }
 
-/** Resolves deploy-time dependencies after approval, including target-specific deployer. */
+/** Resolves deploy-time dependencies after approval. */
 export async function resolvePromotionStepRuntime(
-  env: unknown,
+  services: Services | undefined,
   payload: CanonicalBuildWorkflowPayload,
 ): Promise<(
   BaseWorkflowRuntime & {
-    deployer: Deployer;
-    databaseProvisioner: DatabaseProvisioner;
-    aiCapabilityProvisioner: AiCapabilityProvisioner;
-    migrationApplier: MigrationApplier;
+    deployerForTarget: DeployerForTarget;
+    appCapabilities: AppCapabilities;
     appRouteCacheInvalidator?: AppRouteCacheInvalidator;
   }
 ) | undefined> {
-  const runtime = await resolveFailureStepRuntime(env, payload);
+  const runtime = await resolveFailureStepRuntime(services, payload);
 
-  if (runtime === undefined) {
+  if (runtime === undefined || services === undefined) {
     return undefined;
   }
 
-  const artifactStore = resolveArtifactStore(env);
-  const appRecord = await runtime.repository.getApp(payload.appId);
-  const templateVersion = appRecord === undefined
-    ? undefined
-    : templateVersions.find((candidate) => candidate.id === appRecord.templateVersionId);
-  const deployTarget = templateVersion?.artifactContract.deployTarget ?? "wfp-assets";
-
-  const appRouteCacheInvalidator = getAppDirectoryEntrypoint(env);
-
+  // Deploy target is per-app (read from the app's template during promotion),
+  // so the resolver is threaded through rather than a pre-selected deployer.
   return {
     ...runtime,
-    deployer: await resolveDeployer(env, artifactStore, deployTarget),
-    databaseProvisioner: resolveDatabaseProvisioner(env),
-    aiCapabilityProvisioner: resolveAiCapabilityProvisioner(env),
-    migrationApplier: resolveMigrationApplier(env, artifactStore),
-    ...(appRouteCacheInvalidator === undefined ? {} : { appRouteCacheInvalidator }),
+    deployerForTarget: services.deployerForTarget,
+    appCapabilities: services.appCapabilities,
+    ...(services.appRouteCacheInvalidator !== undefined
+      ? { appRouteCacheInvalidator: services.appRouteCacheInvalidator }
+      : {}),
   };
 }

@@ -1,19 +1,23 @@
 import { ArrowLeft, ExternalLink } from "lucide-react";
+import { redirect } from "next/navigation";
 
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { AppDetailLive } from "@/components/app-detail-live";
+import { ArchiveAppControl } from "@/components/archive-app-control";
 import { AppLogsPanel } from "@/components/app-logs-panel";
 import { AppDetailTabs } from "@/components/app-detail-tabs";
 import { BuildSessionView } from "@/components/build-session-view";
 import { CapabilityBadges } from "@/components/capability-badges";
+import { ConfigTab } from "@/components/config-tab";
 import { DiffTab } from "@/components/diff-tab";
 import { MetricsOverviewWithHorizon } from "@/components/metrics-overview-with-horizon";
 import { PolicyTab } from "@/components/policy-tab";
 import { SqlConsole } from "@/components/sql-console";
 import {
   buildFixedAppUrl,
+  getAppConfig,
   getAppDeploymentInstructions,
   getAppLogs,
   getCurrentBuildForApp,
@@ -21,6 +25,7 @@ import {
   listAppVersions,
 } from "@/lib/control-plane-client";
 import { getMetricsOverview } from "@/lib/metrics-client";
+import { shouldRedirectArchivedApp } from "@/lib/app-lifecycle";
 import { templates, templateVersions } from "@gda/template-registry";
 
 // App detail page (server component). Governance view for one app: deployment
@@ -38,6 +43,11 @@ export default async function AppDetailPage({
 
   // Real, single-read deployment + repo status (only needs the app id).
   const instructions = await getAppDeploymentInstructions(appId);
+  // Archived apps have no detail view. Redirect before metrics, build, policy,
+  // logs, versions, or config requests can expose stale secondary information.
+  if (instructions.ok && shouldRedirectArchivedApp(instructions.data.app.status)) {
+    redirect("/");
+  }
   // Per-app metrics are scoped to this one slug. The instructions read above is
   // tenant-checked by the control plane (404 on mismatch), so reaching this branch
   // already proves the caller's tenant owns the app.
@@ -112,6 +122,17 @@ export default async function AppDetailPage({
       ? "The control plane is unreachable."
       : `${versionsResult.error} (status ${versionsResult.status})`;
 
+  // Platform-synthesized wrangler config for the Config tab — what the platform
+  // actually deployed on the tenant's behalf. Server-fetched to avoid a client
+  // waterfall; the tab component can re-fetch on demand.
+  const configResult = await getAppConfig(appId);
+  const initialConfig = configResult.ok ? configResult.data.config : undefined;
+  const configLoadError = configResult.ok
+    ? undefined
+    : configResult.status === 0
+      ? "The control plane is unreachable."
+      : `${configResult.error} (status ${configResult.status})`;
+
   // Build tab content: always rendered; contains the live coordination DO.
   const buildTabContent = instructions.ok ? (
     <AppDetailLive
@@ -176,6 +197,13 @@ export default async function AppDetailPage({
             </a>
           ) : null}
         </div>
+        {instructions.ok ? (
+          <ArchiveAppControl
+            appId={appId}
+            appName={instructions.data.app.name}
+            mode="confirm"
+          />
+        ) : null}
       </header>
 
       {/* Surface a read failure as data (e.g. a mock id absent from the store). */}
@@ -221,6 +249,13 @@ export default async function AppDetailPage({
         }
         policyTabContent={
           <PolicyTab appId={appId} initialDecisions={initialPolicyDecisions} />
+        }
+        configTabContent={
+          <ConfigTab
+            appId={appId}
+            initialConfig={initialConfig}
+            loadError={configLoadError}
+          />
         }
         databaseTabContent={isWorkerApp ? <SqlConsole appId={appId} /> : null}
       />

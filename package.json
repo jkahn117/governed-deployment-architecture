@@ -14,6 +14,7 @@
     "dev": "pnpm --filter @gda/control-plane --filter @gda/dashboard --parallel dev",
     "live:artifacts-event": "bash scripts/live-artifacts-event-smoke.sh",
     "live:tenant-app": "bash scripts/live-tenant-app-smoke.sh",
+    "publish:repos": "tsx scripts/publish-repos.ts",
     "smoke:control-plane": "pnpm --filter @gda/control-plane run smoke",
     "smoke:control-plane:live": "pnpm --filter @gda/control-plane run smoke:live",
     "smoke:control-plane:live:artifacts": "pnpm --filter @gda/control-plane run smoke:live:artifacts",

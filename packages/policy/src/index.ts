@@ -37,7 +37,6 @@ export const supportedCapabilities: CapabilityKind[] = ["d1", "ai"];
 // The build command and output directory are platform-owned for every template
 // kind in the prototype: tenants choose a template but never the build shape.
 const platformOwnedBuildCommand = "pnpm run build";
-const platformOwnedOutputDirectory = "dist";
 
 // Documentation-only paths that are editable in every template regardless of the
 // template's own editablePaths. These never affect the dependency, build, or
@@ -53,13 +52,19 @@ const platformOwnedOutputDirectory = "dist";
 // lists drifting apart.
 export const alwaysEditablePaths = ["README.md", "docs/", "LICENSE", ".gitignore"];
 
-// Each supported template kind must declare the matching serving deploy target.
-// Static apps are still functionally static to tenants, but Vinext apps now ship
-// a platform-owned Worker runtime so preview and production execute the same
-// artifact instead of a custom pseudo-static export.
-const deployTargetByTemplateKind: Record<string, string> = {
-  [staticAppTemplateKind]: "wfp-worker",
-  [workerAppTemplateKind]: "wfp-worker",
+// Each supported template kind has one platform-owned package and serving shape.
+const artifactShapeByTemplateKind: Record<
+  string,
+  { outputDirectory: string; deployTarget: string }
+> = {
+  [staticAppTemplateKind]: {
+    outputDirectory: "dist/client",
+    deployTarget: "wfp-assets",
+  },
+  [workerAppTemplateKind]: {
+    outputDirectory: "dist",
+    deployTarget: "wfp-worker",
+  },
 };
 
 // Context is supplied by the control plane so policy stays stateless and auditable.
@@ -143,6 +148,12 @@ export type QueryAppDatabasePolicyInput = {
   app: App | undefined;
 };
 
+// App archival authorizes the lifecycle transition and cleanup retry together.
+export type ArchiveAppPolicyInput = {
+  context: PolicyEvaluationContext;
+  app: App | undefined;
+};
+
 // Evaluates whether a tenant may create an app from the selected template version.
 export function evaluateCreateAppPolicy(
   input: CreateAppPolicyInput,
@@ -178,12 +189,18 @@ export function evaluatePrepareSourceRepositoryPolicy(
   return createPolicyDecision(input.context, reasons);
 }
 
+// Archived apps remain eligible so an authenticated tenant can retry cleanup.
+export function evaluateArchiveAppPolicy(input: ArchiveAppPolicyInput): PolicyDecision {
+  return createPolicyDecision(input.context, evaluateOwnedApp(input.context, input.app));
+}
+
 // Evaluates whether an Artifacts push should become a canonical build attempt.
 export function evaluateSourceChangePolicy(
   input: SourceChangePolicyInput,
 ): PolicyDecision {
   const reasons = [
     ...evaluateOwnedApp(input.context, input.app),
+    ...evaluateActiveApp(input.app),
     ...evaluateAppTemplate(input.app, input.template, input.templateVersion),
     ...evaluateTemplateContract(input.template, input.templateVersion),
     ...evaluateDeployBranch(input.app, input.pushedRef),
@@ -204,6 +221,7 @@ export function evaluateBuildPromotionPolicy(
 ): PolicyDecision {
   const reasons = [
     ...evaluateOwnedApp(input.context, input.app),
+    ...evaluateActiveApp(input.app),
     ...evaluateAppTemplate(input.app, input.template, input.templateVersion),
     ...evaluateTemplateContract(input.template, input.templateVersion),
     ...evaluateBuildAttempt(input.app, input.buildAttempt),
@@ -286,6 +304,11 @@ function evaluateOwnedApp(context: PolicyEvaluationContext, app: App | undefined
   return evaluateAppOwnership(context, app);
 }
 
+// Archived apps remain readable for history but cannot enter build or promotion paths.
+function evaluateActiveApp(app: App | undefined): string[] {
+  return app?.status === "archived" ? ["app is archived"] : [];
+}
+
 // Prevents cross-tenant access and mismatched app targets at the policy boundary.
 function evaluateAppOwnership(context: PolicyEvaluationContext, app: App): string[] {
   const reasons: string[] = [];
@@ -345,10 +368,10 @@ function evaluateTemplateContract(
 ): string[] {
   const reasons: string[] = [];
 
-  const expectedDeployTarget = deployTargetByTemplateKind[template.kind];
+  const expectedShape = artifactShapeByTemplateKind[template.kind];
 
   // An unknown kind has no platform contract to check against, so stop here.
-  if (expectedDeployTarget === undefined) {
+  if (expectedShape === undefined) {
     reasons.push("unsupported template kind");
     return reasons;
   }
@@ -357,12 +380,12 @@ function evaluateTemplateContract(
     reasons.push("template build command must be platform-owned");
   }
 
-  if (templateVersion.outputDirectory !== platformOwnedOutputDirectory) {
+  if (templateVersion.outputDirectory !== expectedShape.outputDirectory) {
     reasons.push("template output directory must be platform-owned");
   }
 
   // The artifact contract's deploy target must match the kind's required target.
-  if (templateVersion.artifactContract.deployTarget !== expectedDeployTarget) {
+  if (templateVersion.artifactContract.deployTarget !== expectedShape.deployTarget) {
     reasons.push("template deploy target does not match template kind");
   }
 

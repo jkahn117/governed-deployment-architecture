@@ -24,3 +24,4 @@ apps/dashboard/wrangler.jsonc
 apps/tail-worker/wrangler.jsonc
 coverage/
 *.tsbuildinfo
+_examples_

@@ -119,11 +119,11 @@ The HTTP operation `approveBuild` is intentionally excluded from the MCP tool su
 
 ## App Event Wiring
 
-Source repository preparation now provisions the Artifacts repo push-event wiring automatically after the prepared repository coordinates are saved. Preparation awaits this setup attempt before returning, but setup remains best-effort: a missing account id, missing API token, or account API failure is logged and does not fail repository preparation.
+Source repository preparation provisions the Artifacts repo push-event wiring automatically after the prepared repository coordinates are saved. Preparation reports success only after the subscription is confirmed. Missing configuration or an account API failure returns a retryable `503`; rerunning preparation reuses the durable repository coordinates and completes the missing wiring.
 
 Do not make the end user reason through queue subscription setup during the demo. If event wiring is missing, confirm the deployed control plane has `CONTROL_PLANE_ACCOUNT_ID`, `CONTROL_PLANE_API_TOKEN` with the Queue and event subscription permissions described in `docs/deployment.md`, and the correct `ARTIFACTS_PUSH_QUEUE_NAME`. Then inspect the control-plane subscription logs.
 
-As an operator repair path when automatic setup was skipped or failed, try the helper below. The pinned Wrangler does not currently expose `artifacts.repo` as a supported subscription source, so the helper may direct you to the dashboard:
+As an operator repair path when automatic setup fails repeatedly, try the helper below. The pinned Wrangler does not currently expose `artifacts.repo` as a supported subscription source, so the helper may direct you to the dashboard:
 
 ```sh
 pnpm --filter @gda/control-plane run ensure:artifacts-push-subscription -- \

@@ -8,6 +8,11 @@
     // Suffix after the tenant app slug; must match the wildcard deployment route.
     "APP_HOST_SUFFIX": "apps.example.com",
   },
+  // Enables Workers Observability so the canonical wide-event log lines emitted
+  // by src/index.ts are queryable in the dashboard and via the observability API.
+  "observability": {
+    "enabled": true,
+  },
   // App directory lookup: app-router calls this named entrypoint to resolve app
   // slug -> WFP User Worker script name without router redeploys.
   // Route resolution caching (ADR-0006) is handled by Workers Cache on the

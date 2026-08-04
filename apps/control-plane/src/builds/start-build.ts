@@ -4,10 +4,11 @@ import { evaluateSourceChangePolicy } from "@gda/policy";
 import { templateVersions, templates } from "@gda/template-registry";
 import { prototypeQuotaLimits } from "../config.js";
 import type { CallerContext } from "../identity.js";
-import { conflict, type JsonResult, forbidden, notFound, serverError, serviceUnavailable } from "../http/json.js";
-import type { ControlPlaneRepository } from "../persistence/repository.js";
-import type { OperationDiagnostics } from "../util/diagnostics.js";
-import { createId } from "../util/ids.js";
+import { conflict, type JsonResult, forbidden, notFound, serverError, serviceUnavailable } from "../api/json.js";
+import type { ControlPlaneRepository } from "../platforms/repository/repository.js";
+import type { OperationDiagnostics } from "../diagnostics.js";
+import { createId } from "../lib.js";
+import type { Services } from "../compose.js";
 import { CanonicalBuildEnqueueError, enqueueCanonicalBuild } from "./enqueue-build.js";
 
 /**
@@ -19,9 +20,9 @@ export async function simulateSourcePush(input: {
   caller: CallerContext;
   request: SimulateSourcePushRequest;
   diagnostics: OperationDiagnostics;
-  env: unknown;
+  services: Services;
 }): Promise<JsonResult> {
-  const { repository, caller, request, diagnostics, env } = input;
+  const { repository, caller, request, diagnostics, services } = input;
   const appRecord = await repository.getApp(request.appId);
 
   if (appRecord === undefined) {
@@ -104,8 +105,8 @@ export async function simulateSourcePush(input: {
 
   try {
     const queued = await enqueueCanonicalBuild({
+      services,
       repository,
-      env,
       appRecord,
       actorId: caller.actorId,
       ...(actorUsername !== undefined ? { actorUsername } : {}),

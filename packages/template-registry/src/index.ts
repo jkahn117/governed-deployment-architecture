@@ -35,22 +35,19 @@ export const staticAppStarterTemplateVersion: TemplateVersion =
     // This is the prototype repo checkpoint until Artifacts baselines exist.
     baselineCommitSha: "c54c0633868da1f6b30b82c7de63a81638769fd8",
     buildCommand: "pnpm run build",
-    // The starter build leaves Vinext's Cloudflare Worker runtime and client
-    // assets in `dist`; the WFP worker deployer publishes that same runtime so
-    // preview and production execute the same artifact.
-    outputDirectory: "dist",
+    // Vinext writes static-export files under `dist/client`; packaging only that
+    // subtree keeps its build-time server bundle out of the deployed artifact.
+    outputDirectory: "dist/client",
     // Tenants can edit app code and assets, but not dependency or deploy shape.
     editablePaths: [
       { path: "app/", kind: "directory" },
       { path: "components/", kind: "directory" },
       { path: "public/", kind: "directory" },
     ],
-    // The built `dist` must carry Vinext's Worker runtime (`server/index.js`) and
-    // browser assets (`client/`). This keeps the functional output a static site
-    // for tenants while avoiding a platform-owned pseudo-static exporter.
+    // The static export must contain a root document for Workers Assets routing.
     artifactContract: {
-      deployTarget: "wfp-worker",
-      requiredFiles: ["server/index.js", "client/.assetsignore"],
+      deployTarget: "wfp-assets",
+      requiredFiles: ["index.html"],
       forbiddenPaths: [],
     },
     // The static starter uses no platform-provisioned runtime binding (ADR-0005).

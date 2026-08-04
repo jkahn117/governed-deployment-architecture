@@ -13,12 +13,14 @@
   //
   // WAE schema for gda_app_logs (positional — do not reorder without updating
   // the getAppLogs handler's SQL query):
-  //   blob1: appId          — the app id parsed from the WFP script name
-  //   blob2: message        — log message text (console.log args joined, or exception message)
-  //   blob3: level          — log level string ("log", "error", "warn", "info", "debug")
-  //   blob4: outcome        — tail event outcome ("ok", "exception", "exceededCpu", etc.)
-  //   double1: timestampMs  — log entry timestamp in milliseconds since epoch
-  //   index1: appId         — repeated as the WAE index field for efficient per-app filtering
+//   blob1: scriptName — the WFP user-Worker script name (the dashboard reader
+//                        derives this same name from the app record, so the
+//                        script name is the join key between writer and reader)
+//   blob2: message      — log message text (console.log args joined, or exception message)
+//   blob3: level        — log level string ("log", "error", "warn", "info", "debug")
+//   blob4: outcome      — tail event outcome ("ok", "exception", "exceededCpu", etc.)
+//   double1: timestampMs — log entry timestamp in milliseconds since epoch
+//   index1: scriptName  — repeated as the WAE index field for efficient per-app filtering
   "analytics_engine_datasets": [
     {
       "binding": "APP_LOGS",

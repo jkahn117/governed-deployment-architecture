@@ -1,7 +1,7 @@
 import { gzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 
-import { readTarGzipArtifactArchive } from "../src/deploy/artifact-archive-reader.js";
+import { readTarGzipArtifactArchive } from "../src/platforms/deploy/artifact-archive-reader.js";
 
 describe("readTarGzipArtifactArchive", () => {
   it("expands gzip-compressed tar file entries", async () => {

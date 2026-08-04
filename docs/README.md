@@ -27,3 +27,4 @@ Active docs stay focused on the current deployment prototype and demo path. Arch
 - [`adr/0005-app-capability-grants.md`](adr/0005-app-capability-grants.md): generalized capability grants and provisioners.
 - [`adr/0006-app-router-route-cache.md`](adr/0006-app-router-route-cache.md): cached app-route resolution and promotion invalidation.
 - [`adr/0007-ai-capability.md`](adr/0007-ai-capability.md): governed tenant AI through a shared gatekeeper.
+- [`adr/0008-control-plane-canonical-log-line.md`](adr/0008-control-plane-canonical-log-line.md): one structured canonical log line per governed operation via `@workers-powertools/logger`.

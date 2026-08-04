@@ -202,13 +202,13 @@ These runtime tokens are separate from Wrangler's authenticated operator identit
 
 Per-app source repositories are forked from platform-owned golden repositories in Artifacts. Bootstrap them before the first model-driven app deploy:
 
-Create a separate operator token with Cloudflare Artifacts edit access for this one-time bootstrap. The script uses the Artifacts REST API; do not store this bootstrap token as a Worker secret.
+The script uses the Artifacts REST API. For local operation, it reuses the current Wrangler login and reads the target account from `vars.CONTROL_PLANE_ACCOUNT_ID` in the ignored control-plane Wrangler config. That identity must have Cloudflare Artifacts edit access.
 
 ```sh
-CLOUDFLARE_ACCOUNT_ID="<account-id>" \
-CLOUDFLARE_API_TOKEN="<bootstrap-artifacts-token>" \
 pnpm bootstrap:template-repos
 ```
+
+CI may instead provide `CLOUDFLARE_ACCOUNT_ID` and a separate least-privilege `CLOUDFLARE_API_TOKEN`; explicit environment values override the local Wrangler identity. Do not store that bootstrap token as a Worker secret.
 
 The current prototype requires the `gda` Artifacts namespace because the Worker binding and persisted source coordinates use that value. The bootstrap creates and pushes:
 
@@ -328,7 +328,7 @@ This checks that the MCP endpoint returns the expected `401` Managed OAuth chall
 
 ### Real Artifacts Event Smoke
 
-Source repository preparation attempts app-level push-event wiring automatically. After confirming that attempt succeeded, opt into the real-event smoke to prove that a Git push starts a canonical build:
+Source repository preparation confirms app-level push-event wiring before it reports success. After preparation succeeds, opt into the real-event smoke to prove that a Git push starts a canonical build:
 
 ```sh
 pnpm run deployment:verify -- --smoke
@@ -378,7 +378,7 @@ See `docs/demo-flow.md` for the detailed user flow.
 
 ## Current Prototype Limits
 
-- App-level Artifacts push-event setup is best-effort. Repository preparation can succeed while subscription creation fails, leaving future pushes without a build trigger until an operator repairs the subscription.
+- App-level Artifacts push-event setup uses the account API because the generated Workers bindings do not expose event-subscription management. Failed setup leaves durable repository coordinates but returns a retryable preparation error.
 - Real Artifacts events do not contain source repository size, so the source-size quota is not enforced on that path.
 - The simulated push harness uses the deployed `simulateSourcePush` prototype operation and does not prove Artifacts event delivery.
 - Preview URLs require wildcard DNS and certificate coverage for `*.preview.example.com`.

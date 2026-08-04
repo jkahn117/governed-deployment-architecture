@@ -3,18 +3,18 @@ import {
   createQueuedBuildLifecycle,
 } from "@gda/build-lifecycle";
 import type { App, BuildAttempt, BuildProgressEvent, BuildSession, SourceIdentity } from "@gda/contracts";
-import {
-  getBuildSessionNamespace,
-  getCanonicalBuildWorkflow,
-  getControlPlanePublicOriginConfig,
-} from "../bindings.js";
-import type { ControlPlaneRepository } from "../persistence/repository.js";
-import type { OperationDiagnostics } from "../util/diagnostics.js";
-import { createId } from "../util/ids.js";
+import type { Services } from "../compose.js";
+import type { ControlPlaneRepository } from "../platforms/repository/repository.js";
+import type { OperationDiagnostics } from "../diagnostics.js";
+import { createId } from "../lib.js";
 import {
   createBuildSessionWebSocketUrl,
   createCanonicalBuildWorkflowInstanceId,
-} from "../orchestrator/identities.js";
+} from "./identities.js";
+import {
+  createBuildAttemptTransitionEventId,
+  persistBuildAttemptTransition,
+} from "./build-attempt-transition.js";
 
 /** Error with HTTP status for build handoff prerequisites missing from env. */
 export class CanonicalBuildEnqueueError extends Error {
@@ -39,8 +39,8 @@ export type EnqueuedCanonicalBuild = {
  * canonical-build Workflow. This keeps both push entrypoints on one handoff path.
  */
 export async function enqueueCanonicalBuild(input: {
+  services: Services;
   repository: ControlPlaneRepository;
-  env: unknown;
   appRecord: App;
   actorId: string;
   actorUsername?: string;
@@ -49,17 +49,16 @@ export async function enqueueCanonicalBuild(input: {
   diagnostics?: OperationDiagnostics;
   now: string;
 }): Promise<EnqueuedCanonicalBuild> {
+  const { services } = input;
   const buildAttemptId = createId("build");
   const buildSessionId = createId("build_session");
-  const workflow = getCanonicalBuildWorkflow(input.env);
-  const buildSessionNamespace = getBuildSessionNamespace(input.env);
-  const controlPlanePublicOriginConfig = getControlPlanePublicOriginConfig(input.env);
 
-  if (workflow === undefined) {
+  // Workflow and session namespace are optional on Services (absent in dev/test).
+  if (services.canonicalBuildWorkflow === undefined) {
     throw new CanonicalBuildEnqueueError("canonical build workflow binding was not available");
   }
 
-  if (buildSessionNamespace === undefined) {
+  if (services.buildSessionNamespace === undefined) {
     throw new CanonicalBuildEnqueueError("build session binding was not available");
   }
 
@@ -69,7 +68,7 @@ export async function enqueueCanonicalBuild(input: {
   });
   const websocketUrl = createBuildSessionWebSocketUrl({
     buildAttemptId,
-    publicOrigin: controlPlanePublicOriginConfig?.publicOrigin,
+    publicOrigin: services.controlPlanePublicOrigin?.publicOrigin,
   });
   const workflowPayload: CanonicalBuildWorkflowPayload = {
     appId: input.appRecord.id,
@@ -88,24 +87,26 @@ export async function enqueueCanonicalBuild(input: {
 
   const queued = createQueuedBuildLifecycle({
     ...workflowPayload,
-    eventId: createId("build_event"),
+    eventId: createBuildAttemptTransitionEventId(buildAttemptId, "queueing"),
     workflowInstanceId,
   });
-  const buildSessionObject = buildSessionNamespace.getByName(buildAttemptId);
+  const buildSessionObject = services.buildSessionNamespace.getByName(buildAttemptId);
 
-  await input.repository.saveBuildAttempt(queued.buildAttempt);
-  await input.repository.saveBuildSession(queued.buildSession);
-  await input.repository.saveBuildProgressEvents(queued.buildEvents);
-  await buildSessionObject.setBuildAttempt(queued.buildAttempt);
-  await buildSessionObject.setSession(queued.buildSession);
-  await buildSessionObject.appendEvents(queued.buildEvents);
+  const queuedEvent = await persistBuildAttemptTransition({
+    repository: input.repository,
+    sessionObject: buildSessionObject,
+    transition: "queueing",
+    buildAttempt: queued.buildAttempt,
+    buildSession: queued.buildSession,
+    createEvent: () => queued.buildEvents[0],
+  });
 
-  await workflow.create({ id: workflowInstanceId, params: workflowPayload });
+  await services.canonicalBuildWorkflow.create({ id: workflowInstanceId, params: workflowPayload });
 
   return {
     buildAttempt: queued.buildAttempt,
     buildSession: queued.buildSession,
-    buildEvents: queued.buildEvents,
+    buildEvents: [queuedEvent],
     workflowPayload,
     workflowInstanceId,
   };

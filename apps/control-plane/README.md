@@ -73,8 +73,9 @@ effect. The happy-path product flow is:
 1. `listTemplates` — discover platform templates.
 2. `createApp` — create the app (no source repo yet; lazy).
 3. `getAppDeploymentInstructions` — tells the client a source repo is needed.
-4. `prepareSourceRepository` — provisions the Artifacts repo, returns a
-   short-lived credential. Idempotent.
+4. `prepareSourceRepository` — provisions the Artifacts repo and confirms its
+   push-event wiring before returning a short-lived credential. A wiring failure
+   returns a retryable error; retrying reuses the durable repo coordinates.
 5. A commit on the deploy branch produces an Artifacts push event →
    `ARTIFACTS_PUSH_QUEUE` → orchestrator. The push is **accepted asynchronously**
    and handed to the `CanonicalBuildWorkflow`, which checks out the pushed commit,
@@ -133,17 +134,19 @@ smoke run the Workflow body inside the binding double to simulate the Workflow
 executing.
 
 The deployed-app serving runtime selects a deployer from the template's artifact
-contract. Both current starters use `wfp-worker`: the static starter carries a
-platform-owned Vinext runtime and client assets, while the worker-app carries a
-tenant-authored module, assets, and platform capability bindings. Without live
-WFP config it uses `StubDeployer` (`SHIM(deploy)`), which verifies the artifact
-archive exists and records a fake `https://<slug>.apps.gda.local/` URL. With live
-WFP config + `CONTROL_PLANE_API_TOKEN` present, `WfpWorkerDeployer` publishes the
-artifact to the shared dispatch namespace. The assets-only `WfpDeployer` remains
-available but no current template selects `wfp-assets`. The stub remains only for
-tests, in-process smoke, and unconfigured local development. The `worker-app`
+contract (`artifactContract.deployTarget`), and the two starters differ: the
+static starter declares `wfp-assets` (client assets only) while the worker-app
+declares `wfp-worker` (a tenant-authored module, assets, and platform capability
+bindings). Promotion resolves the adapter per app through the `DeployerForTarget`
+resolver, so the target follows app data rather than a composed default. Without
+live WFP config it uses `StubDeployer` (`SHIM(deploy)`), which verifies the
+artifact archive exists and records a fake `https://<slug>.apps.gda.local/` URL.
+With live WFP config + `CONTROL_PLANE_API_TOKEN` present, `WfpWorkerDeployer`
+publishes a module Worker to the shared dispatch namespace and `WfpDeployer`
+publishes assets-only apps. The stub remains only for tests, in-process smoke,
+and unconfigured local development. The `worker-app`
 path also provisions an isolated D1 database before deploy through a provisioning
-port: the stub returns a deterministic `d1-local-<appId>` id, while the live
+port: the stub returns a deterministic `gda-<slug>` id, while the live
 `CloudflareD1Provisioner` calls the D1 create-database API. After provisioning,
 the migration applier reads `migrations/*.sql` from the built artifact and applies
 new migrations through the D1 REST API before WFP publish. ADR-0001 selects

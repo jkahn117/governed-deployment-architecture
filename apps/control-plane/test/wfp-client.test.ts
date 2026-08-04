@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { createCloudflareWfpClient } from "../src/deploy/wfp-client.js";
+import { createCloudflareWfpClient } from "../src/platforms/deploy/wfp-client.js";
 
 describe("CloudflareWfpClient", () => {
   it("creates asset upload sessions with account credentials", async () => {
@@ -81,6 +81,7 @@ describe("CloudflareWfpClient", () => {
       metadata: {
         main_module: "index.js",
         compatibility_date: "2026-06-11",
+        observability: { enabled: true },
         assets: { jwt: "completion-token" },
         bindings: [{ type: "assets", name: "ASSETS" }],
         tags: ["tenant:tenant-1"],
@@ -140,6 +141,41 @@ describe("CloudflareWfpClient", () => {
     expect((workerModule as Blob).type).toBe("application/javascript+module");
   });
 
+  it("deletes a User Worker from its dispatch namespace", async () => {
+    const requests: Array<{ url: string; init: RequestInit }> = [];
+    const client = createCloudflareWfpClient({
+      accountId: "account-123",
+      apiToken: "api-token",
+      fetcher: createJsonFetch(requests, [{ success: true, result: null }]),
+    });
+
+    await client.deleteUserScript({
+      namespace: "gda-production",
+      scriptName: "quiet-panda-1234abcd",
+    });
+
+    expect(requests[0]).toMatchObject({
+      url: "https://api.cloudflare.com/client/v4/accounts/account-123/workers/dispatch/namespaces/gda-production/scripts/quiet-panda-1234abcd",
+      init: {
+        method: "DELETE",
+        headers: { Authorization: "Bearer api-token" },
+      },
+    });
+  });
+
+  it("treats an already-missing User Worker as deleted", async () => {
+    const client = createCloudflareWfpClient({
+      accountId: "account-123",
+      apiToken: "api-token",
+      fetcher: createJsonFetch([], [{ success: false }], { status: 404 }),
+    });
+
+    await expect(client.deleteUserScript({
+      namespace: "gda-production",
+      scriptName: "quiet-panda-1234abcd",
+    })).resolves.toBeUndefined();
+  });
+
   it("preserves Cloudflare API failure details", async () => {
     const client = createCloudflareWfpClient({
       accountId: "account-123",
@@ -169,7 +205,7 @@ describe("CloudflareWfpClient", () => {
 function createJsonFetch(
   requests: Array<{ url: string; init: RequestInit }>,
   responses: unknown[],
-  init?: ResponseInit,
+  responseInit?: ResponseInit,
 ): typeof fetch {
   return async (input, init) => {
     if (typeof input !== "string" || init === undefined) {
@@ -179,6 +215,6 @@ function createJsonFetch(
     requests.push({ url: input, init });
     const response = responses.shift();
 
-    return Response.json(response ?? { success: true, result: {} }, init);
+    return Response.json(response ?? { success: true, result: {} }, responseInit);
   };
 }

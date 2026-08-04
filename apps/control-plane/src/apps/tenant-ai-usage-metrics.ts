@@ -5,10 +5,10 @@ import {
   type TenantAiUsageSummary,
   getTenantAiUsageMetricsResponseSchema,
 } from "@gda/contracts";
-import { getControlPlaneAccountApiConfig } from "../bindings.js";
-import { badGateway, type JsonResult, serviceUnavailable } from "../http/json.js";
+import type { Services } from "../compose.js";
+import { badGateway, type JsonResult, serviceUnavailable } from "../api/json.js";
 import type { CallerContext } from "../identity.js";
-import type { ControlPlaneRepository } from "../persistence/repository.js";
+import type { ControlPlaneRepository } from "../platforms/repository/repository.js";
 
 const METRICS_DATASET = "gda_app_router_metrics";
 const METRICS_NAMESPACE = "governed-deployment";
@@ -66,7 +66,7 @@ export async function getTenantAiUsageMetrics(input: {
   repository: ControlPlaneRepository;
   caller: CallerContext;
   request: GetTenantAiUsageMetricsRequest;
-  env: unknown;
+  services: Services;
 }): Promise<JsonResult> {
   const horizon = input.request.horizon ?? DEFAULT_HORIZON;
   const horizonConfig = HORIZON_CONFIG[horizon];
@@ -85,7 +85,7 @@ export async function getTenantAiUsageMetrics(input: {
     return okResponse(horizonConfig.label, ownedApps, []);
   }
 
-  const accountApiConfig = getControlPlaneAccountApiConfig(input.env);
+  const accountApiConfig = input.services.controlPlaneAccountApiConfig;
 
   if (accountApiConfig === undefined) {
     // WAE credentials are optional in local/test deployments; return the empty

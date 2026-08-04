@@ -1,7 +1,7 @@
 import { type BuildAttempt } from "@gda/contracts";
 import { describe, expect, it } from "vitest";
 import { authorizeBuildSessionAgentRequest } from "../src/builds/authorize-build-session-agent.js";
-import { createInMemoryControlPlaneRepository } from "../src/persistence/repository.js";
+import { createInMemoryControlPlaneRepository } from "../src/platforms/repository/repository.js";
 
 const buildAttempt: BuildAttempt = {
   id: "build-attempt-1",

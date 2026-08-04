@@ -97,6 +97,11 @@ export class AiQuotaObject extends DurableObject<Env> {
     return Promise.resolve(this.readUsage());
   }
 
+  /** Permanently clears this app's quota object; repeated cleanup remains safe. */
+  async deleteQuota(): Promise<void> {
+    await this.ctx.storage.deleteAll();
+  }
+
   private readUsageOrThrow(): AiQuotaUsage {
     const usage = this.readUsage();
 
@@ -265,6 +270,13 @@ export class AiGatekeeperEntrypoint extends WorkerEntrypoint<Env, AiGatekeeperPr
     assertNonEmptyString(appId, "appId");
 
     return this.env.AI_QUOTAS.getByName(appId).getUsage();
+  }
+
+  /** Deletes per-app quota state through the app-addressed Durable Object binding. */
+  async deleteQuota(appId: string): Promise<void> {
+    assertNonEmptyString(appId, "appId");
+
+    await this.env.AI_QUOTAS.getByName(appId).deleteQuota();
   }
 
   private readAppIdFromProps(): string {

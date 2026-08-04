@@ -1,6 +1,6 @@
 import type { BuildProgressEvent } from "@gda/contracts";
-import type { BuildSessionObjectStub } from "../bindings.js";
-import type { ControlPlaneRepository } from "../persistence/repository.js";
+import type { BuildSessionObjectStub } from "../compose.js";
+import type { ControlPlaneRepository } from "../platforms/repository/repository.js";
 
 /**
  * Keeps durable build progress writes in one place: repository history plus the

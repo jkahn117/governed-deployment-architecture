@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import { createCloudflareD1Provisioner } from "../src/orchestrator/provisioners/d1.js";
+import {
+  createCloudflareD1Deprovisioner,
+  createCloudflareD1Provisioner,
+} from "../src/platforms/d1-provisioner.js";
 
 describe("CloudflareD1Provisioner", () => {
   it("creates an app-scoped database and returns its uuid", async () => {
@@ -57,10 +60,42 @@ describe("CloudflareD1Provisioner", () => {
   });
 });
 
+describe("CloudflareD1Deprovisioner", () => {
+  it("deletes the provisioned database by id", async () => {
+    const requests: Array<{ url: string; init: RequestInit }> = [];
+    const deprovisioner = createCloudflareD1Deprovisioner({
+      accountId: "account-123",
+      apiToken: "api-token",
+      fetcher: createJsonFetch(requests, [{ success: true, result: null }]),
+    });
+
+    await deprovisioner.deprovision({ databaseId: "db-uuid-123" });
+
+    expect(requests[0]).toMatchObject({
+      url: "https://api.cloudflare.com/client/v4/accounts/account-123/d1/database/db-uuid-123",
+      init: {
+        method: "DELETE",
+        headers: { Authorization: "Bearer api-token" },
+      },
+    });
+  });
+
+  it("treats an already-missing database as deprovisioned", async () => {
+    const deprovisioner = createCloudflareD1Deprovisioner({
+      accountId: "account-123",
+      apiToken: "api-token",
+      fetcher: createJsonFetch([], [{ success: false }], { status: 404 }),
+    });
+
+    await expect(deprovisioner.deprovision({ databaseId: "db-uuid-123" }))
+      .resolves.toBeUndefined();
+  });
+});
+
 function createJsonFetch(
   requests: Array<{ url: string; init: RequestInit }>,
   responses: unknown[],
-  init?: ResponseInit,
+  responseInit?: ResponseInit,
 ): typeof fetch {
   return async (input, init) => {
     if (typeof input !== "string" || init === undefined) {
@@ -70,6 +105,6 @@ function createJsonFetch(
     requests.push({ url: input, init });
     const response = responses.shift();
 
-    return Response.json(response ?? { success: true, result: {} }, init);
+    return Response.json(response ?? { success: true, result: {} }, responseInit);
   };
 }

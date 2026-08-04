@@ -129,6 +129,11 @@
       "name": "gda-canonical-build-workflow",
       "class_name": "CanonicalBuildWorkflow",
     },
+    {
+      "binding": "ARCHIVE_APP_WORKFLOW",
+      "name": "gda-archive-app-workflow",
+      "class_name": "ArchiveAppWorkflow",
+    },
   ],
   "queues": {
     "producers": [

@@ -12,12 +12,12 @@ This template intentionally keeps the deployment contract narrow:
 ## Platform Contract
 
 - **Build command:** `pnpm run build`.
-- **Output directory:** `dist`.
-- **Deploy target:** `wfp-worker`.
-- **Required output:** `dist/server/index.js` and `dist/client/.assetsignore`.
+- **Output directory:** `dist/client`.
+- **Deploy target:** `wfp-assets`.
+- **Required output:** `dist/client/index.html`.
 - **Editable paths:** `app/`, `components/`, and `public/`.
 
-Vinext's build emits a platform-owned Cloudflare Worker runtime under `dist/server/` and browser assets under `dist/client/`. The tenant experience remains a static or content-led site, but preview and production execute the same canonical Worker artifact rather than a separate pseudo-static export. The control plane validates this artifact contract before archive or deployment.
+Vinext statically exports each route into `dist/client/`. The control plane packages only that directory and publishes it through Workers Assets; Vinext's build-time server output is not part of the deployment artifact. The control plane validates this artifact contract before archive or deployment.
 
 Dependency files, build configuration, generated output, and deployment wiring remain platform-owned. Applications that need durable data or governed AI should use the worker-app starter rather than extending this template ad hoc.
 

@@ -10,6 +10,13 @@ Owns tenant app lifecycle and app-facing control-plane operations.
 - `query-app-database.ts` proxies governed SQL access for worker-app D1 databases.
 - `app-directory.ts` resolves deployed app route metadata for the serving path.
 
+## Archive Submodule
+
+- `archive/archive-app.ts` handles the archive-app API operation and policy gate.
+- `archive/archive-app-workflow.ts` is the Workflow entrypoint that runs cleanup stages.
+- `archive/archive-cleanup.ts` defines the cleanup stage type and sequential runner.
+- `archive/archive-cleanup-runtime.ts` wires platform adapters into concrete cleanup stages.
+
 ## Policy Gates
 
 - `createApp` calls `evaluateCreateAppPolicy`.
@@ -21,12 +28,12 @@ Owns tenant app lifecycle and app-facing control-plane operations.
 
 - App, policy decision, and source repository records in persistence.
 - Artifacts repository fork/lookup and short-lived token minting through
-  `../artifacts/artifacts-gateway.ts`.
+  `../platforms/artifacts/artifacts-manager.ts`.
 - D1 REST query calls for governed app database access.
 
 ## Does Not Own
 
 - Canonical build execution; see `../builds/`.
-- Deploy adapters; see `../deploy/`.
-- Canonical build runtime classes; see `../builds/`.
-- Shared store Durable Object; see `../persistence/control-plane-store-object.ts`.
+- Deploy adapters; see `../platforms/deploy/`.
+- Canonical build runtime classes; see `../platforms/build-runner/`.
+- Shared store Durable Object; see `../platforms/repository/control-plane-store-object.ts`.

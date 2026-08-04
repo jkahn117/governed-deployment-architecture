@@ -1,12 +1,10 @@
 import { getTenantQuotaUsageResponseSchema } from "@gda/contracts";
+import type { Services } from "../compose.js";
 import { defaultAiRequestLimit, deploymentQuotaWindowHours, prototypeQuotaLimits } from "../config.js";
-import type { JsonResult } from "../http/json.js";
+import type { JsonResult } from "../api/json.js";
 import type { CallerContext } from "../identity.js";
-import {
-  type AiGatekeeperBinding,
-  getAiGatekeeperBinding,
-} from "../orchestrator/provisioners/ai-gateway.js";
-import type { ControlPlaneRepository } from "../persistence/repository.js";
+import type { AiGatekeeperBinding } from "../platforms/ai-gateway.js";
+import type { ControlPlaneRepository } from "../platforms/repository/repository.js";
 
 /**
  * Handler for the `getTenantQuotaUsage` operation.
@@ -21,9 +19,9 @@ import type { ControlPlaneRepository } from "../persistence/repository.js";
 export async function getTenantQuotaUsage(input: {
   repository: ControlPlaneRepository;
   caller: CallerContext;
-  env?: unknown;
+  services: Services;
 }): Promise<JsonResult> {
-  const { repository, caller } = input;
+  const { repository, caller, services } = input;
 
   // The deployment quota is a rolling window, so count only deployments within the
   // last N hours — this matches what the promotion policy enforces and the "daily"
@@ -38,7 +36,7 @@ export async function getTenantQuotaUsage(input: {
     repository.countDeploymentsForTenant(caller.tenantId, deploymentWindowStart),
     readTenantAiRequestCount({
       repository,
-      gatekeeper: getAiGatekeeperBinding(input.env),
+      gatekeeper: services.aiGatekeeper,
       tenantId: caller.tenantId,
     }),
   ]);

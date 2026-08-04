@@ -1,22 +1,18 @@
-import type {
-  BuildAttempt,
-  BuildProgressEvent,
-  BuildSession,
-  MockArtifactsPushEvent,
-} from "@gda/contracts";
+import type { MockArtifactsPushEvent } from "@gda/contracts";
 import type { CanonicalBuildWorkflowPayload } from "@gda/build-lifecycle";
 // Type-only import: erased at runtime, so this file is safe to load in Node tests.
 import type { Sandbox } from "@cloudflare/sandbox";
-import type { ControlPlaneRepository } from "./persistence/repository.js";
-import { isRecord } from "./util/records.js";
+import type { ControlPlaneRepository } from "./platforms/repository/repository.js";
+import { isRecord } from "./lib.js";
 
 /**
  * Cloudflare binding accessors for the control-plane prototype.
  *
- * Handlers and services read bindings off an `unknown` Hono env so unit tests
- * can supply small doubles without coupling to Workers runtime internals. Each
- * accessor returns `undefined` when the binding is missing, letting callers
- * degrade to a 503 instead of throwing.
+ * Edge-only raw binding reads. Each accessor reads one named binding off an
+ * `unknown` Hono env and returns `undefined` when the binding is missing,
+ * letting callers degrade to a 503 instead of throwing. Config assembly
+ * (WfpDeployConfig, ControlPlaneAccountApiConfig, URL defaults) lives in
+ * compose.ts; this module does not compose or default — it only reads.
  */
 
 // Per-instance handle returned by CanonicalBuildWorkflowBinding.get().
@@ -24,6 +20,7 @@ import { isRecord } from "./util/records.js";
 export type CanonicalBuildWorkflowInstanceBinding = {
   sendEvent(event: { type: string; payload?: unknown }): Promise<void>;
   status(): Promise<{ status: string }>;
+  terminate(): Promise<void>;
 };
 
 export type CanonicalBuildWorkflowBinding = {
@@ -36,20 +33,15 @@ export type CanonicalBuildWorkflowBinding = {
   get(instanceId: string): Promise<CanonicalBuildWorkflowInstanceBinding>;
 };
 
-export type BuildSessionObjectStub = {
-  setBuildAttempt(buildAttempt: BuildAttempt): Promise<void>;
-  setSession(buildSession: BuildSession): Promise<void>;
-  appendEvents(buildEvents: BuildProgressEvent[]): Promise<void>;
-  getSnapshot(): Promise<{
-    buildAttempt: BuildAttempt | undefined;
-    buildSession: BuildSession | undefined;
-    buildEvents: BuildProgressEvent[];
-  }>;
-};
+/** Full generated binding for the app cleanup Workflow. */
+export type ArchiveAppWorkflowBinding = Env["ARCHIVE_APP_WORKFLOW"];
 
-export type BuildSessionNamespaceBinding = {
-  getByName(name: string): BuildSessionObjectStub;
-};
+export type BuildSessionObjectStub = Pick<
+  ReturnType<Env["BUILD_SESSIONS"]["getByName"]>,
+  "setBuildAttempt" | "setSession" | "appendEvents" | "getSnapshot"
+>;
+
+export type BuildSessionNamespaceBinding = Pick<Env["BUILD_SESSIONS"], "getByName">;
 
 export type ArtifactsPushQueueBinding = {
   send(message: MockArtifactsPushEvent): Promise<void>;
@@ -61,19 +53,7 @@ export type AppDirectoryEntrypointBinding = Service & {
 
 // R2 bucket binding for built artifact archives, optional until wrangler config
 // explicitly provisions it for the prototype environment.
-export type ArtifactArchiveBucketBinding = Pick<R2Bucket, "get" | "put">;
-
-export type WfpDeployConfig = {
-  accountId: string;
-  apiToken: string;
-  namespace: string;
-  routerBaseUrl: string;
-};
-
-export type ControlPlaneAccountApiConfig = {
-  accountId: string;
-  apiToken: string;
-};
+export type ArtifactArchiveBucketBinding = Pick<R2Bucket, "delete" | "get" | "list" | "put">;
 
 export type ControlPlanePublicOriginConfig = {
   publicOrigin: string;
@@ -109,6 +89,11 @@ export function getCanonicalBuildWorkflow(
   env: unknown,
 ): CanonicalBuildWorkflowBinding | undefined {
   return readBinding<CanonicalBuildWorkflowBinding>(env, "CANONICAL_BUILD_WORKFLOW");
+}
+
+// Reads the generated app cleanup Workflow binding without narrowing its API.
+export function getArchiveAppWorkflow(env: unknown): ArchiveAppWorkflowBinding | undefined {
+  return readBinding<ArchiveAppWorkflowBinding>(env, "ARCHIVE_APP_WORKFLOW");
 }
 
 // Reads the build-session Durable Object namespace from the Worker env.
@@ -155,6 +140,21 @@ export function getArtifactsPushQueue(env: unknown): ArtifactsPushQueueBinding |
   return readBinding<ArtifactsPushQueueBinding>(env, "ARTIFACTS_PUSH_QUEUE");
 }
 
+// Reads the full generated Artifacts binding without inspecting its callable RPC handles.
+export function getArtifactsBinding(env: unknown): Artifacts | undefined {
+  return readBinding<Artifacts>(env, "ARTIFACTS");
+}
+
+// Queue name used by the management-only Event Subscriptions adapter.
+export function getArtifactsPushQueueName(env: unknown): string {
+  if (!isRecord(env)) {
+    return "gda-artifacts-push-events";
+  }
+
+  return readNonEmptyString(env, "ARTIFACTS_PUSH_QUEUE_NAME")
+    ?? "gda-artifacts-push-events";
+}
+
 // Reads the self service binding to AppDirectoryEntrypoint. Route cache purges
 // must execute in that named entrypoint because Workers Cache is scoped there.
 export function getAppDirectoryEntrypoint(
@@ -166,49 +166,6 @@ export function getAppDirectoryEntrypoint(
 // Reads the optional R2 bucket used by the ArtifactStore port.
 export function getArtifactArchiveBucket(env: unknown): ArtifactArchiveBucketBinding | undefined {
   return readBinding<ArtifactArchiveBucketBinding>(env, "ARTIFACT_ARCHIVES");
-}
-
-// Reads the single control-plane account API token used for all Cloudflare REST
-// mutations owned by the prototype: WFP publishes, D1, Artifacts, Queues, and
-// event subscriptions. The token value must be stored as a Worker secret.
-export function getControlPlaneAccountApiConfig(
-  env: unknown,
-): ControlPlaneAccountApiConfig | undefined {
-  if (!isRecord(env)) {
-    return undefined;
-  }
-
-  const accountId = readNonEmptyString(env, "CONTROL_PLANE_ACCOUNT_ID");
-  const apiToken = readNonEmptyString(env, "CONTROL_PLANE_API_TOKEN");
-
-  if (accountId === undefined || apiToken === undefined) {
-    return undefined;
-  }
-
-  return { accountId, apiToken };
-}
-
-// Reads the explicit live WFP deploy configuration. Account credentials come from
-// CONTROL_PLANE_ACCOUNT_ID + CONTROL_PLANE_API_TOKEN; non-secret vars remain
-// empty/disabled in committed config until a live account smoke is approved.
-export function getWfpDeployConfig(env: unknown): WfpDeployConfig | undefined {
-  if (!isRecord(env) || env["WFP_DEPLOY_ENABLED"] !== "true") {
-    return undefined;
-  }
-
-  const accountApiConfig = getControlPlaneAccountApiConfig(env);
-  const namespace = readNonEmptyString(env, "WFP_DISPATCH_NAMESPACE");
-  const routerBaseUrl = readNonEmptyString(env, "APP_ROUTER_BASE_URL");
-
-  if (
-    accountApiConfig === undefined ||
-    namespace === undefined ||
-    routerBaseUrl === undefined
-  ) {
-    return undefined;
-  }
-
-  return { ...accountApiConfig, namespace, routerBaseUrl };
 }
 
 // Reads the optional browser-routable control-plane origin used for Agent URLs.
@@ -230,34 +187,7 @@ export function getControlPlanePublicOriginConfig(
   return { publicOrigin };
 }
 
-// Placeholder origins used when the live vars are unset (dev/local/tests). They
-// keep the `.local` convention used elsewhere (mock-apps, stub deployer) so the
-// computed URLs stay valid and recognisably non-production.
-const fallbackAppRouterBaseUrl = "https://apps.gda.local";
-const fallbackDashboardBaseUrl = "https://dashboard.gda.local";
-
-// Origin the app-router serves deployed apps from. The deployer derives each
-// app's public URL as `<slug>.<router-host>`, so the control plane reports the
-// same base when telling the caller where the app will go live.
-export function getAppRouterBaseUrl(env: unknown): string {
-  if (!isRecord(env)) {
-    return fallbackAppRouterBaseUrl;
-  }
-
-  return readNonEmptyString(env, "APP_ROUTER_BASE_URL") ?? fallbackAppRouterBaseUrl;
-}
-
-// Browser origin of the governance dashboard. Used to deep-link a caller to the
-// per-app approval page (`<base>/apps/<appId>`) so a human can approve a build.
-export function getDashboardBaseUrl(env: unknown): string {
-  if (!isRecord(env)) {
-    return fallbackDashboardBaseUrl;
-  }
-
-  return readNonEmptyString(env, "DASHBOARD_BASE_URL") ?? fallbackDashboardBaseUrl;
-}
-
-function readNonEmptyString(record: Record<string, unknown>, key: string): string | undefined {
+export function readNonEmptyString(record: Record<string, unknown>, key: string): string | undefined {
   const value = record[key];
 
   if (typeof value !== "string" || value.trim() === "") {

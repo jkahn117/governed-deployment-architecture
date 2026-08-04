@@ -2,11 +2,11 @@ import {
   type GetAppLogsRequest,
   getAppLogsResponseSchema,
 } from "@gda/contracts";
-import { badGateway, type JsonResult, notFound, serviceUnavailable } from "../http/json.js";
+import { badGateway, type JsonResult, notFound, serviceUnavailable } from "../api/json.js";
+import type { Services } from "../compose.js";
 import type { CallerContext } from "../identity.js";
-import type { ControlPlaneRepository } from "../persistence/repository.js";
-import { getControlPlaneAccountApiConfig } from "../bindings.js";
-import { createWfpScriptName } from "../deploy/wfp-serving-identity.js";
+import type { ControlPlaneRepository } from "../platforms/repository/repository.js";
+import { createWfpScriptName } from "../platforms/deploy/identities.js";
 
 /**
  * getAppLogs: dashboard-only WAE read for per-app log entries.
@@ -88,7 +88,7 @@ export async function getAppLogs(input: {
   repository: ControlPlaneRepository;
   caller: CallerContext;
   request: GetAppLogsRequest;
-  env: unknown;
+  services: Services;
 }): Promise<JsonResult> {
   const { appId, limit: requestedLimit } = input.request;
   const limit = requestedLimit ?? DEFAULT_LOG_LIMIT;
@@ -121,7 +121,7 @@ export async function getAppLogs(input: {
   const scriptName = createWfpScriptName({ appName });
 
   // Resolve the account API credentials for the WAE SQL endpoint.
-  const accountApiConfig = getControlPlaneAccountApiConfig(input.env);
+  const accountApiConfig = input.services.controlPlaneAccountApiConfig;
 
   if (accountApiConfig === undefined) {
     // WAE credentials not configured — return empty logs so the dashboard renders

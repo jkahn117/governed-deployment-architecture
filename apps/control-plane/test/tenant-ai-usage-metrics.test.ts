@@ -2,7 +2,8 @@ import type { App } from "@gda/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { getTenantAiUsageMetrics } from "../src/apps/tenant-ai-usage-metrics.js";
-import { createInMemoryControlPlaneRepository } from "../src/persistence/repository.js";
+import { compose } from "../src/compose.js";
+import { createInMemoryControlPlaneRepository } from "../src/platforms/repository/repository.js";
 
 describe("tenant AI usage metrics", () => {
   afterEach(() => {
@@ -42,10 +43,10 @@ describe("tenant AI usage metrics", () => {
       repository,
       caller: { tenantId: "tenant-1", actorId: "actor-1" },
       request: { horizon: "24h" },
-      env: {
+      services: (await compose({
         CONTROL_PLANE_ACCOUNT_ID: "account-1",
         CONTROL_PLANE_API_TOKEN: "token-1",
-      },
+      }))!,
     });
 
     expect(fetchMock).toHaveBeenCalledOnce();
@@ -101,7 +102,7 @@ describe("tenant AI usage metrics", () => {
       repository,
       caller: { tenantId: "tenant-1", actorId: "actor-1" },
       request: {},
-      env: {},
+      services: (await compose({}))!,
     });
 
     expect(fetchMock).not.toHaveBeenCalled();
@@ -137,6 +138,7 @@ function createAppRecord(input: Pick<App, "id" | "slug" | "tenantId">): App {
     templateId: "template-1",
     templateVersionId: "template-version-1",
     platformHostname: `${input.slug}.apps.gda.local`,
+    status: "active",
     capabilityGrants: [],
     createdAt: timestamp,
     updatedAt: timestamp,

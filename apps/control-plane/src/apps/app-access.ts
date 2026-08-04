@@ -1,8 +1,8 @@
 import type { App, Template, TemplateVersion } from "@gda/contracts";
 import { templateVersions, templates } from "@gda/template-registry";
 import type { CallerContext } from "../identity.js";
-import { type JsonResult, notFound, serverError } from "../http/json.js";
-import type { ControlPlaneRepository } from "../persistence/repository.js";
+import { type JsonResult, notFound, serverError } from "../api/json.js";
+import type { ControlPlaneRepository } from "../platforms/repository/repository.js";
 
 /**
  * Shared app-access helpers for the control-plane prototype.

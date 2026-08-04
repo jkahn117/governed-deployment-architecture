@@ -1,6 +1,8 @@
 import {
   approveBuildRequestSchema,
   approveBuildResponseSchema,
+  archiveAppRequestSchema,
+  archiveAppResponseSchema,
   createAppRequestSchema,
   createAppResponseSchema,
   diffAppSourceRequestSchema,
@@ -9,6 +11,8 @@ import {
   enqueueMockArtifactsPushResponseSchema,
   findBuildAttemptBySourceRequestSchema,
   findBuildAttemptBySourceResponseSchema,
+  getAppConfigRequestSchema,
+  getAppConfigResponseSchema,
   getAppDeploymentInstructionsRequestSchema,
   getAppDeploymentInstructionsResponseSchema,
   getAppLogsRequestSchema,
@@ -46,9 +50,9 @@ import { z } from "zod";
  * Shared operation catalog.
  *
  * This is the single, pure list of governed control-plane operations and the one
- * place that says, per operation: its id (the `/operations/<id>` path segment),
- * its request/response contracts, whether it is human-only (and therefore never
- * exposed to the LLM), and how each non-HTTP surface presents it.
+ * place that says, per operation: its request/response contracts, whether it is
+ * human-only (and therefore never exposed to the LLM), and how each non-HTTP
+ * surface presents it.
  *
  * It is intentionally Worker-free: it depends only on `@gda/contracts` + Zod, so
  * the MCP adapter, the CLI, and the dashboard client can all import it without
@@ -83,7 +87,6 @@ export type OperationDefinition<
   RequestSchema extends z.ZodTypeAny,
   ResponseSchema extends z.ZodTypeAny,
 > = {
-  id: string;
   requestSchema: RequestSchema;
   responseSchema: ResponseSchema;
   human: boolean;
@@ -111,7 +114,6 @@ const commitShaPattern = /^[0-9a-f]{40}$/;
 // (used by the composite watch_build tool), and the Artifacts shim are HTTP-only.
 export const operationCatalog = {
   listTemplates: defineOperation({
-    id: "listTemplates",
     requestSchema: listTemplatesRequestSchema,
     responseSchema: listTemplatesResponseSchema,
     human: false,
@@ -131,7 +133,6 @@ export const operationCatalog = {
     },
   }),
   listApps: defineOperation({
-    id: "listApps",
     requestSchema: listAppsRequestSchema,
     responseSchema: listAppsResponseSchema,
     human: false,
@@ -151,7 +152,6 @@ export const operationCatalog = {
     },
   }),
   createApp: defineOperation({
-    id: "createApp",
     requestSchema: createAppRequestSchema,
     responseSchema: createAppResponseSchema,
     human: false,
@@ -184,8 +184,15 @@ export const operationCatalog = {
       },
     },
   }),
+  // Archival irreversibly removes serving infrastructure, so it requires a
+  // verified human and is deliberately absent from MCP surfaces.
+  archiveApp: defineOperation({
+    requestSchema: archiveAppRequestSchema,
+    responseSchema: archiveAppResponseSchema,
+    human: true,
+    surfaces: {},
+  }),
   getAppDeploymentInstructions: defineOperation({
-    id: "getAppDeploymentInstructions",
     requestSchema: getAppDeploymentInstructionsRequestSchema,
     responseSchema: getAppDeploymentInstructionsResponseSchema,
     human: false,
@@ -210,7 +217,6 @@ export const operationCatalog = {
     },
   }),
   prepareSourceRepository: defineOperation({
-    id: "prepareSourceRepository",
     requestSchema: prepareSourceRepositoryRequestSchema,
     responseSchema: prepareSourceRepositoryResponseSchema,
     human: false,
@@ -229,7 +235,6 @@ export const operationCatalog = {
     },
   }),
   mintSourceRepositoryCredential: defineOperation({
-    id: "mintSourceRepositoryCredential",
     requestSchema: mintSourceRepositoryCredentialRequestSchema,
     responseSchema: mintSourceRepositoryCredentialResponseSchema,
     human: false,
@@ -248,14 +253,12 @@ export const operationCatalog = {
     },
   }),
   simulateSourcePush: defineOperation({
-    id: "simulateSourcePush",
     requestSchema: simulateSourcePushRequestSchema,
     responseSchema: simulateSourcePushResponseSchema,
     human: false,
     surfaces: {},
   }),
   findBuildAttemptBySource: defineOperation({
-    id: "findBuildAttemptBySource",
     requestSchema: findBuildAttemptBySourceRequestSchema,
     responseSchema: findBuildAttemptBySourceResponseSchema,
     human: false,
@@ -288,7 +291,6 @@ export const operationCatalog = {
     },
   }),
   queryAppDatabase: defineOperation({
-    id: "queryAppDatabase",
     requestSchema: queryAppDatabaseRequestSchema,
     responseSchema: queryAppDatabaseResponseSchema,
     human: false,
@@ -326,14 +328,12 @@ export const operationCatalog = {
     },
   }),
   getCurrentBuildForApp: defineOperation({
-    id: "getCurrentBuildForApp",
     requestSchema: getCurrentBuildForAppRequestSchema,
     responseSchema: getCurrentBuildForAppResponseSchema,
     human: false,
     surfaces: {},
   }),
   getPlatformOverview: defineOperation({
-    id: "getPlatformOverview",
     requestSchema: getPlatformOverviewRequestSchema,
     responseSchema: getPlatformOverviewResponseSchema,
     human: false,
@@ -342,14 +342,12 @@ export const operationCatalog = {
   // Human-only: only a verified human actor (Cloudflare Access) may approve a
   // build. The LLM has no approval tool, so this carries no `mcp` spec.
   approveBuild: defineOperation({
-    id: "approveBuild",
     requestSchema: approveBuildRequestSchema,
     responseSchema: approveBuildResponseSchema,
     human: true,
     surfaces: {},
   }),
   getBuildSessionSnapshot: defineOperation({
-    id: "getBuildSessionSnapshot",
     requestSchema: getBuildSessionSnapshotRequestSchema,
     responseSchema: getBuildSessionSnapshotResponseSchema,
     human: false,
@@ -358,7 +356,6 @@ export const operationCatalog = {
   // SHIM(artifacts): mock Artifacts push entry point; HTTP-only, removed when
   // real Artifacts push events reach the queue.
   enqueueMockArtifactsPush: defineOperation({
-    id: "enqueueMockArtifactsPush",
     requestSchema: enqueueMockArtifactsPushRequestSchema,
     responseSchema: enqueueMockArtifactsPushResponseSchema,
     human: false,
@@ -368,7 +365,6 @@ export const operationCatalog = {
   // for an app, newest-first. Not MCP-exposed (human review surface only);
   // not human-only (read-only, no approval action).
   listAppPolicyDecisions: defineOperation({
-    id: "listAppPolicyDecisions",
     requestSchema: listAppPolicyDecisionsRequestSchema,
     responseSchema: listAppPolicyDecisionsResponseSchema,
     human: false,
@@ -378,7 +374,6 @@ export const operationCatalog = {
   // quota dimension. Tenant is resolved from the Access token; no input needed.
   // Not MCP-exposed (read-only human review surface; LLM has no quota UI).
   getTenantQuotaUsage: defineOperation({
-    id: "getTenantQuotaUsage",
     requestSchema: getTenantQuotaUsageRequestSchema,
     responseSchema: getTenantQuotaUsageResponseSchema,
     human: false,
@@ -388,7 +383,6 @@ export const operationCatalog = {
   // gatekeeper. Tenant is resolved from Access/dev identity and enforced by the
   // control-plane handler before querying; not MCP-exposed (observability UI only).
   getTenantAiUsageMetrics: defineOperation({
-    id: "getTenantAiUsageMetrics",
     requestSchema: getTenantAiUsageMetricsRequestSchema,
     responseSchema: getTenantAiUsageMetricsResponseSchema,
     human: false,
@@ -399,7 +393,6 @@ export const operationCatalog = {
   // MCP-exposed (observability surface only); not human-only (read-only). Tenant
   // isolation is enforced by the handler (caller may only query their own app).
   getAppLogs: defineOperation({
-    id: "getAppLogs",
     requestSchema: getAppLogsRequestSchema,
     responseSchema: getAppLogsResponseSchema,
     human: false,
@@ -409,7 +402,6 @@ export const operationCatalog = {
   // plus path-level source-change summaries when the producing build emitted them.
   // Not MCP-exposed (human review surface); not human-only (read-only).
   listAppVersions: defineOperation({
-    id: "listAppVersions",
     requestSchema: listAppVersionsRequestSchema,
     responseSchema: listAppVersionsResponseSchema,
     human: false,
@@ -419,9 +411,18 @@ export const operationCatalog = {
   // Read-only; uses Artifacts binding content reads (readCommit/readTree/readBlob).
   // Not MCP-exposed (human review surface).
   diffAppSource: defineOperation({
-    id: "diffAppSource",
     requestSchema: diffAppSourceRequestSchema,
     responseSchema: diffAppSourceResponseSchema,
+    human: false,
+    surfaces: {},
+  }),
+  // Dashboard Config tab: returns the platform-synthesized wrangler config
+  // persisted on the latest deployment. Shows what the platform actually
+  // deployed on the tenant's behalf (bindings, compatibility flags, tags).
+  // Not MCP-exposed (human review surface); not human-only (read-only).
+  getAppConfig: defineOperation({
+    requestSchema: getAppConfigRequestSchema,
+    responseSchema: getAppConfigResponseSchema,
     human: false,
     surfaces: {},
   }),
@@ -430,3 +431,12 @@ export const operationCatalog = {
 // Stable union of operation ids; the control plane uses this to require a handler
 // for every catalog entry.
 export type OperationId = keyof typeof operationCatalog;
+
+// Catalog-derived adapter types keep operation identity and payload contracts
+// correlated without making callers repeat contract names beside operation ids.
+export type OperationRequest<Id extends OperationId> = z.input<
+  (typeof operationCatalog)[Id]["requestSchema"]
+>;
+export type OperationResponse<Id extends OperationId> = z.output<
+  (typeof operationCatalog)[Id]["responseSchema"]
+>;

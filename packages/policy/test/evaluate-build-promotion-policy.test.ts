@@ -74,6 +74,7 @@ function buildApp(): App {
     templateId: "template-1",
     templateVersionId: "template-1@0.1.0",
     platformHostname: "catalog.apps.gda.local",
+    status: "active",
     capabilityGrants: [],
     createdAt: "2026-06-15T00:00:00.000Z",
     updatedAt: "2026-06-15T00:00:00.000Z",
@@ -109,8 +110,7 @@ function buildBuildAttempt(app: App): BuildAttempt {
   };
 }
 
-function evaluate(templateVersion: TemplateVersion) {
-  const app = buildApp();
+function evaluate(templateVersion: TemplateVersion, app = buildApp()) {
   const template = buildTemplate();
 
   return evaluateBuildPromotionPolicy({
@@ -146,11 +146,22 @@ describe("evaluateBuildPromotionPolicy capability entitlement", () => {
     // Simulates a template version whose declared capability list has drifted
     // ahead of the platform's supported-capability allowlist (e.g. a capability
     // kind added to the closed enum before its entitlement/provisioner landed).
-    const templateVersion = buildTemplateVersion(["ai"] as unknown as CapabilityKind[]);
+    const templateVersion = buildTemplateVersion(["kv"] as unknown as CapabilityKind[]);
 
     const decision = evaluate(templateVersion);
 
     expect(decision.decision).toBe("deny");
-    expect(decision.reasons).toContain("template declares unsupported capability: ai");
+    expect(decision.reasons).toContain("template declares unsupported capability: kv");
+  });
+
+  it("denies promotion for an archived app", () => {
+    const decision = evaluate(buildTemplateVersion([]), {
+      ...buildApp(),
+      status: "archived",
+      archivedAt: "2026-07-29T00:00:00.000Z",
+    });
+
+    expect(decision.decision).toBe("deny");
+    expect(decision.reasons).toContain("app is archived");
   });
 });

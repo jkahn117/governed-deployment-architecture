@@ -1,12 +1,12 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { Database, FileDiff, FileText, Hammer, ScrollText } from "lucide-react";
+import { Database, FileDiff, FileText, Hammer, ScrollText, Settings2 } from "lucide-react";
 
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 // Tab identifiers — kept as a union so the default value is type-checked.
-type AppTab = "build" | "diff" | "logs" | "policy" | "database";
+type AppTab = "build" | "diff" | "logs" | "policy" | "config" | "database";
 
 /**
  * AppDetailTabs wraps the app detail page content into a clean tabbed layout.
@@ -26,6 +26,7 @@ type AppDetailTabsProps = {
   diffTabContent: ReactNode;
   logsTabContent: ReactNode;
   policyTabContent: ReactNode;
+  configTabContent: ReactNode;
   // Null when the app is not a worker-app; the tab is omitted entirely.
   databaseTabContent: ReactNode | null;
 };
@@ -38,6 +39,7 @@ export function AppDetailTabs({
   diffTabContent,
   logsTabContent,
   policyTabContent,
+  configTabContent,
   databaseTabContent,
 }: AppDetailTabsProps) {
   return (
@@ -58,6 +60,10 @@ export function AppDetailTabs({
         <TabsTrigger value="policy">
           <FileText className="size-5" />
           Policy
+        </TabsTrigger>
+        <TabsTrigger value="config">
+          <Settings2 className="size-5" />
+          Config
         </TabsTrigger>
         {isWorkerApp ? (
           <TabsTrigger value="database">
@@ -81,6 +87,10 @@ export function AppDetailTabs({
 
       <TabsContent value="policy" className="mt-4">
         {policyTabContent}
+      </TabsContent>
+
+      <TabsContent value="config" className="mt-4">
+        {configTabContent}
       </TabsContent>
 
       {isWorkerApp ? (

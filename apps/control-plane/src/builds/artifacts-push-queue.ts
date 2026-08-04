@@ -6,14 +6,14 @@ import {
 } from "@gda/contracts";
 import { createSourceIdentity } from "@gda/build-lifecycle";
 import type { CallerContext } from "../identity.js";
-import type { ControlPlaneRepository } from "../persistence/repository.js";
-import { logger } from "../util/logger.js";
+import type { ControlPlaneRepository } from "../platforms/repository/repository.js";
+import { isRecord, logger } from "../lib.js";
 import {
   createBoundaryDiagnostics,
   readDiagnostics,
   readDiagnosticsFromArtifactsMetadata,
-} from "../util/diagnostics.js";
-import { isRecord } from "../util/records.js";
+} from "../diagnostics.js";
+import type { Services } from "../compose.js";
 import { enqueueCanonicalBuild } from "./enqueue-build.js";
 import { simulateSourcePush } from "./start-build.js";
 
@@ -30,7 +30,7 @@ const log = logger.withComponent("artifacts-push-queue");
 
 export async function handleArtifactsPushQueueBatch(input: {
   repository: ControlPlaneRepository;
-  env: unknown;
+  services: Services;
   messages: ReadonlyArray<{ body: unknown }>;
 }): Promise<void> {
   for (const message of input.messages) {
@@ -40,12 +40,12 @@ export async function handleArtifactsPushQueueBatch(input: {
       const diagnostics = createBoundaryDiagnostics({
         diagnostics: readDiagnosticsFromArtifactsMetadata(realEvent.data.metadata),
       });
-      await handleRealArtifactsPushEvent({
-        repository: input.repository,
-        env: input.env,
-        event: realEvent.data,
-        diagnostics,
-      });
+    await handleRealArtifactsPushEvent({
+      repository: input.repository,
+      services: input.services,
+      event: realEvent.data,
+      diagnostics,
+    });
       continue;
     }
 
@@ -56,12 +56,19 @@ export async function handleArtifactsPushQueueBatch(input: {
     const event = mockArtifactsPushEventSchema.parse(message.body);
     const diagnostics = createBoundaryDiagnostics({ diagnostics: readDiagnostics(event) });
     const appRecord = await input.repository.getAppBySourceRepository({
+      // New apps' Artifacts repo name equals their slug, so this lookup
+      // naturally resolves for both new apps (repo name = slug) and old apps
+      // (repo name = projectName). No separate slug-based fast-path is needed.
       artifactsNamespace: event.artifactsNamespace,
       repositoryName: event.repositoryName,
     });
 
     if (appRecord === undefined) {
       throw new Error(`no app found for Artifacts repository ${event.repositoryName}`);
+    }
+
+    if (appRecord.status !== "active") {
+      continue;
     }
 
     const caller: CallerContext = {
@@ -75,12 +82,14 @@ export async function handleArtifactsPushQueueBatch(input: {
       changedPaths: event.changedPaths,
       sourceRepositorySizeBytes: event.sourceRepositorySizeBytes,
     };
+    // The mock push path reuses the governed source-push handler with the
+    // batch-level services (already composed by the caller).
     const result = await simulateSourcePush({
       repository: input.repository,
       caller,
       request,
       diagnostics,
-      env: input.env,
+      services: input.services,
     });
 
     if (result.status !== 202) {
@@ -100,11 +109,13 @@ function isRealArtifactsEventShape(value: unknown): boolean {
 
 async function handleRealArtifactsPushEvent(input: {
   repository: ControlPlaneRepository;
-  env: unknown;
+  services: Services;
   event: ArtifactsRepoPushedEvent;
   diagnostics: { correlationId: string };
 }): Promise<void> {
   const eventLog = log.child({ correlationId: input.diagnostics.correlationId });
+  // Lookup via source repository name works for both old apps (repo name =
+  // projectName) and new apps (repo name = slug); no separate slug path needed.
   const appRecord = await input.repository.getAppBySourceRepository({
     artifactsNamespace: input.event.source.namespace,
     repositoryName: input.event.source.repoName,
@@ -114,6 +125,11 @@ async function handleRealArtifactsPushEvent(input: {
     eventLog.warn(
       `ignoring Artifacts push for unmanaged repo ${input.event.source.namespace}/${input.event.source.repoName}`,
     );
+    return;
+  }
+
+  if (appRecord.status !== "active") {
+    eventLog.info(`ignoring Artifacts push for archived app ${appRecord.id}`);
     return;
   }
 
@@ -137,8 +153,8 @@ async function handleRealArtifactsPushEvent(input: {
   }
 
   await enqueueCanonicalBuild({
+    services: input.services,
     repository: input.repository,
-    env: input.env,
     appRecord,
     actorId: ARTIFACTS_QUEUE_ACTOR_ID,
     sourceIdentity,

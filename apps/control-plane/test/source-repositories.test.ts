@@ -1,10 +1,11 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { App } from "@gda/contracts";
 import { workerAppStarterTemplateId } from "@gda/template-registry";
 import {
   goldenTemplateRepositoryName,
   prepareSourceRepositoryForApp,
 } from "../src/apps/source-repositories.js";
+import { resolveArtifactsManager } from "../src/platforms/artifacts/artifacts-manager.js";
 
 // Unit tests for the Artifacts source-repository boundary (ADR-0004). They use a
 // fake ARTIFACTS binding so the fork-seeding path is exercised without a real
@@ -23,6 +24,7 @@ function makeApp(overrides: Partial<App> = {}): App {
     templateId: workerAppStarterTemplateId,
     templateVersionId: `${workerAppStarterTemplateId}@0.1.0`,
     platformHostname: "catalog.apps.gda.local",
+    status: "active",
     capabilityGrants: [],
     createdAt: "2026-06-15T00:00:00.000Z",
     updatedAt: "2026-06-15T00:00:00.000Z",
@@ -44,10 +46,13 @@ function makeFakeArtifacts() {
     fork: makeRpcMethod(async (name: string, options?: Record<string, unknown>) => {
       forkCalls.push({ name, options });
       return {
+        id: "repo-forked",
         name,
+        description: null,
         remote: `https://acct.artifacts.cloudflare.net/git/gda/${name}.git`,
         defaultBranch: "main",
-        token: { plaintext: "fork-token", expiresAt: "2026-06-15T00:15:00.000Z" },
+        token: "fork-token",
+        tokenExpiresAt: "2026-06-15T00:15:00.000Z",
       };
     }),
     log: makeRpcMethod(async () => ({ commits: [{ id: baselineCommitSha }] })),
@@ -101,7 +106,9 @@ function createCallableRepoHandle(input: {
     defaultBranch: { configurable: true, value: "main" },
   });
   handle.createToken = makeRpcMethod(async (_scope: string, _ttlSeconds: number) => ({
+    id: "token-resolved",
     plaintext: "resolved-token",
+    scope: "write",
     expiresAt: "2026-06-15T00:15:00.000Z",
   }));
   handle.info = makeRpcMethod(async () => ({
@@ -139,7 +146,7 @@ describe("prepareSourceRepositoryForApp (Artifacts fork path)", () => {
     const appRecord = makeApp();
     const { env, forkCalls, wasCreateCalled } = makeFakeArtifacts();
 
-    const prepared = await prepareSourceRepositoryForApp({ appRecord, env });
+    const prepared = await prepareSourceRepositoryForApp({ appRecord, artifactsManager: resolveArtifactsManager(env.ARTIFACTS) });
 
     // Forked from the golden repo, not created empty.
     expect(wasCreateCalled()).toBe(false);
@@ -165,7 +172,7 @@ describe("prepareSourceRepositoryForApp (Artifacts fork path)", () => {
     });
     const { env, existingRepositoryRemote, forkCalls } = makeFakeArtifacts();
 
-    const prepared = await prepareSourceRepositoryForApp({ appRecord, env });
+    const prepared = await prepareSourceRepositoryForApp({ appRecord, artifactsManager: resolveArtifactsManager(env.ARTIFACTS) });
 
     // Re-preparing an existing repo only mints a fresh token; no new fork.
     expect(forkCalls).toHaveLength(0);
@@ -183,46 +190,26 @@ describe("prepareSourceRepositoryForApp (Artifacts fork path)", () => {
     await expect(
       prepareSourceRepositoryForApp({
         appRecord,
-        env: {
-          ARTIFACTS: {
-            create: async () => {
-              throw new Error("create() must not be called when forking a golden repo");
-            },
-            get: async () => {
-              throw remoteError;
-            },
+        artifactsManager: resolveArtifactsManager({
+          create: async () => {
+            throw new Error("create() must not be called when forking a golden repo");
           },
-        },
+          get: async () => {
+            throw remoteError;
+          },
+        }),
       }),
     ).rejects.toThrow("remote Artifacts binding failed");
   });
 
-  it("logs the Artifacts binding shape before failing when the golden repo cannot fork", async () => {
-    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+  it("surfaces a binding contract violation without a REST fallback", async () => {
+    const appRecord = makeApp();
+    const artifactsBinding = {
+      get: async () => ({ name: "template-static-app-starter" }),
+    };
 
-    try {
-      const appRecord = makeApp();
-      const env = {
-        ARTIFACTS: {
-          create: async () => {
-            throw new Error("create() must not be called when forking a golden repo");
-          },
-          get: async () => ({ name: "template-static-app-starter" }),
-        },
-      };
-
-      await expect(prepareSourceRepositoryForApp({ appRecord, env })).rejects.toThrow(
-        "golden template repository template-worker-app-starter was not found or is not forkable",
-      );
-      // Logger emits a single JSON string; parse it and check the message
-      // contains the binding shape diagnostic.
-      const errorArg = consoleError.mock.calls[0]?.[0] as string;
-      const errorEntry = JSON.parse(errorArg);
-      expect(errorEntry.message).toContain(
-        'Artifacts golden template repo was not forkable: {"namespace":"gda","goldenName":"template-worker-app-starter"',
-      );
-    } finally {
-      consoleError.mockRestore();
-    }
+    await expect(prepareSourceRepositoryForApp({ appRecord, artifactsManager: resolveArtifactsManager(artifactsBinding) })).rejects.toThrow(
+      "sourceRepository.fork is not a function",
+    );
   });
 });

@@ -1,8 +1,8 @@
 import type { ArtifactIdentity } from "@gda/contracts";
 import { describe, expect, it } from "vitest";
 
-import type { ArtifactStore } from "../src/built-artifacts/artifact-store.js";
-import { createWfpDeployer, type WfpClient } from "../src/deploy/wfp-deployer.js";
+import type { ArtifactStore } from "../src/platforms/artifact-store.js";
+import { createWfpDeployer, type WfpClient } from "../src/platforms/deploy/wfp-deployer.js";
 
 const artifactIdentity: ArtifactIdentity = {
   artifactsNamespace: "gda",
@@ -102,6 +102,7 @@ describe("WfpDeployer", () => {
         metadata: {
           main_module: "index.js",
           compatibility_date: "2026-06-11",
+          observability: { enabled: true },
           assets: {
             jwt: "completion-token",
             config: { html_handling: "auto-trailing-slash", not_found_handling: "404-page" },

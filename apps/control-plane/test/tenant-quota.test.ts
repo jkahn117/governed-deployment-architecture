@@ -2,8 +2,9 @@ import type { App } from "@gda/contracts";
 import { describe, expect, it } from "vitest";
 
 import { getTenantQuotaUsage } from "../src/apps/tenant-quota.js";
-import type { AiGatekeeperBinding } from "../src/orchestrator/provisioners/ai-gateway.js";
-import { createInMemoryControlPlaneRepository } from "../src/persistence/repository.js";
+import { compose } from "../src/compose.js";
+import type { AiGatekeeperBinding } from "../src/platforms/ai-gateway.js";
+import { createInMemoryControlPlaneRepository } from "../src/platforms/repository/repository.js";
 
 describe("tenant quota usage", () => {
   it("includes AI request usage when the tenant has an enabled AI grant", async () => {
@@ -26,7 +27,7 @@ describe("tenant quota usage", () => {
     const result = await getTenantQuotaUsage({
       repository,
       caller: { tenantId: "tenant-1", actorId: "actor-1" },
-      env: { AI_GATEKEEPER: gatekeeper },
+      services: (await compose({ AI_GATEKEEPER: gatekeeper }))!,
     });
 
     expect(result.status).toBe(200);
@@ -43,17 +44,37 @@ describe("tenant quota usage", () => {
     const result = await getTenantQuotaUsage({
       repository,
       caller: { tenantId: "tenant-1", actorId: "actor-1" },
-      env: {},
+      services: (await compose({}))!,
     });
 
     expect(result.status).toBe(200);
     expect(result.body).not.toHaveProperty("aiRequestCount");
   });
+
+  it("excludes archived apps from active-app usage", async () => {
+    const repository = createInMemoryControlPlaneRepository();
+    await repository.saveApp(createAppRecord({ id: "app-active", capabilityGrants: [] }));
+    await repository.saveApp(createAppRecord({
+      id: "app-archived",
+      status: "archived",
+      capabilityGrants: [],
+    }));
+
+    const result = await getTenantQuotaUsage({
+      repository,
+      caller: { tenantId: "tenant-1", actorId: "actor-1" },
+      services: (await compose({}))!,
+    });
+
+    expect(result.body).toMatchObject({ appCount: { used: 1, limit: 10 } });
+  });
 });
 
 const timestamp = "2026-07-06T00:00:00.000Z";
 
-function createAppRecord(input: Pick<App, "id" | "capabilityGrants">): App {
+function createAppRecord(
+  input: Pick<App, "id" | "capabilityGrants"> & Partial<Pick<App, "status">>,
+): App {
   return {
     id: input.id,
     tenantId: "tenant-1",
@@ -62,6 +83,7 @@ function createAppRecord(input: Pick<App, "id" | "capabilityGrants">): App {
     templateId: "template-1",
     templateVersionId: "template-version-1",
     platformHostname: `${input.id}.apps.gda.local`,
+    status: input.status ?? "active",
     capabilityGrants: input.capabilityGrants,
     createdAt: timestamp,
     updatedAt: timestamp,

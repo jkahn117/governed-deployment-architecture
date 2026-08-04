@@ -4,20 +4,8 @@ import type {
   SourceRepositoryCredential,
 } from "@gda/contracts";
 import { templateVersions } from "@gda/template-registry";
-import {
-  type ArtifactsCreateBinding,
-  createArtifactsRepositoryToken,
-  describeArtifactsBindingValue,
-  getArtifactsCreateBinding,
-  readArtifactsRepositoryInfo,
-  readArtifactsToken,
-  readArtifactsTokenCandidate,
-  readArtifactsTokenExpiresAt,
-  readStringProperty,
-} from "../artifacts/artifacts-gateway.js";
-import { createId } from "../util/ids.js";
-import { logger } from "../util/logger.js";
-import { isRecord } from "../util/records.js";
+import type { ArtifactsManager } from "../platforms/artifacts/artifacts-manager.js";
+import { createId, isRecord, logger } from "../lib.js";
 
 /**
  * Source repository side-effect boundary for the Application Manager.
@@ -39,6 +27,7 @@ import { isRecord } from "../util/records.js";
 export type PreparedSourceRepository = {
   sourceRepository: SourceRepository;
   credential: SourceRepositoryCredential;
+  requiresPushEventWiring: boolean;
 };
 
 export type MintedSourceRepositoryCredential = {
@@ -63,9 +52,9 @@ export function goldenTemplateRepositoryName(templateId: string): string {
 // Prepares or resolves the app repository and returns only transient credentials.
 export async function prepareSourceRepositoryForApp(input: {
   appRecord: App;
-  env: unknown;
+  artifactsManager: ArtifactsManager | undefined;
 }): Promise<PreparedSourceRepository> {
-  const artifacts = getArtifactsCreateBinding(input.env);
+  const artifacts = input.artifactsManager;
 
   if (artifacts === undefined) {
     return createLocalPreparedSourceRepository(input.appRecord);
@@ -77,16 +66,13 @@ export async function prepareSourceRepositoryForApp(input: {
   });
 }
 
-// Stable repo names use the persisted project name so Artifacts repos are readable
-// while retries remain idempotent and independent of mutable slugs.
+// Derives the Artifacts repository name from the app's naming identity.
+// New apps use `slug` as the Artifacts repo name; old apps fall back to a stored
+// `repositoryName` (already prepared) then `projectName` (legacy generated name).
 export function createSourceRepositoryName(appRecord: App): string {
-  if (!appRecord.projectName) {
-    throw new Error(
-      `App ${appRecord.id} is missing required projectName field. This app was created before projectName was added and cannot be used for source repository operations.`,
-    );
-  }
-
-  return appRecord.projectName;
+  return appRecord.sourceRepository?.repositoryName
+    ?? appRecord.projectName
+    ?? appRecord.slug;
 }
 
 // Mints a short-lived repo credential for an already-prepared app repository
@@ -94,9 +80,9 @@ export function createSourceRepositoryName(appRecord: App): string {
 export async function mintSourceRepositoryCredentialForApp(input: {
   sourceRepository: SourceRepository;
   appId: string;
-  env: unknown;
+  artifactsManager: ArtifactsManager | undefined;
 }): Promise<MintedSourceRepositoryCredential> {
-  const artifacts = getArtifactsCreateBinding(input.env);
+  const artifacts = input.artifactsManager;
 
   if (artifacts === undefined) {
     return createLocalMintedSourceRepositoryCredential(
@@ -148,53 +134,47 @@ function describeArtifactsError(error: unknown): string {
 }
 
 async function mintViaArtifactsBinding(input: {
-  artifacts: ArtifactsCreateBinding;
+  artifacts: ArtifactsManager;
   sourceRepository: SourceRepository;
 }): Promise<MintedSourceRepositoryCredential> {
-  const createdRepository = await getExistingArtifactsRepository(
-    input.artifacts,
-    input.sourceRepository.repositoryName,
-  );
-  const repositoryHandle = createdRepository;
-  const repositoryInfo = await readArtifactsRepositoryInfo(repositoryHandle);
-  const tokenResult = await createArtifactsRepositoryToken({
-    repositoryHandle,
+  const repositoryName = input.sourceRepository.repositoryName;
+  if (repositoryName === undefined) {
+    throw new Error("source repository name is required to mint a credential");
+  }
+
+  // Only the token is needed from the binding. The ArtifactsRepo handle returned
+  // by get() is an RPC stub that exposes methods (createToken, fork, …) but not
+  // data properties like remote/defaultBranch at runtime, so the persisted
+  // sourceRepository coordinates are returned unchanged.
+  const tokenResult = await input.artifacts.createRepositoryToken({
+    repositoryName,
     scope: "write",
     ttlSeconds: tokenTtlSeconds,
-    missingTokenMessage: "Artifacts repository did not provide a repo token",
   });
-  const gitRemoteUrl =
-    readStringProperty(repositoryInfo, "remote") ??
-    readStringProperty(createdRepository, "remote") ??
-    readStringProperty(repositoryHandle, "remote") ??
-    input.sourceRepository.gitRemoteUrl;
 
   return {
-    sourceRepository: {
-      ...input.sourceRepository,
-      gitRemoteUrl,
-      deployBranch:
-        readStringProperty(repositoryInfo, "defaultBranch") ??
-        readStringProperty(repositoryInfo, "default_branch") ??
-        input.sourceRepository.deployBranch,
-    },
+    sourceRepository: input.sourceRepository,
     credential: createCredentialFromToken(tokenResult),
   };
 }
 
 async function createArtifactsPreparedSourceRepository(input: {
   appRecord: App;
-  artifacts: ArtifactsCreateBinding;
+  artifacts: ArtifactsManager;
 }): Promise<PreparedSourceRepository> {
-  const repositoryName =
-    input.appRecord.sourceRepository?.repositoryName ??
-    createSourceRepositoryName(input.appRecord);
+  const repositoryName = createSourceRepositoryName(input.appRecord);
   // A brand-new repo is seeded by forking the app's golden template repo so the
   // prepared repo already carries the starter tree (ADR-0004). An already-prepared
   // repo is resolved as-is (idempotent re-prepare just mints a fresh token).
   const isNewRepository = input.appRecord.sourceRepository === undefined;
   let lineage: SourceRepository["lineage"];
-  let createdRepository: unknown;
+  let createdRepository: ArtifactsCreateRepoResult | undefined;
+  let existingRepositoryToken: ArtifactsCreateTokenResult | undefined;
+  // deployBranch and gitRemoteUrl are read from the fork result for new repos,
+  // or from the persisted sourceRepository for existing repos. The ArtifactsRepo
+  // RPC stub returned by get() does not expose these data properties at runtime.
+  let resolvedDeployBranch: string;
+  let resolvedGitRemoteUrl: string;
 
   if (isNewRepository) {
     const fork = await forkGoldenTemplateRepository({
@@ -205,105 +185,80 @@ async function createArtifactsPreparedSourceRepository(input: {
     });
     createdRepository = fork.createdRepository;
     lineage = fork.lineage;
+    resolvedDeployBranch = createdRepository.defaultBranch;
+    resolvedGitRemoteUrl = createdRepository.remote;
   } else {
-    createdRepository = await getArtifactsRepository(
-      input.artifacts,
+    const existingSourceRepository = input.appRecord.sourceRepository;
+    existingRepositoryToken = await input.artifacts.createRepositoryToken({
       repositoryName,
-    );
-    lineage = input.appRecord.sourceRepository?.lineage;
-  }
-
-  const repositoryHandle = createdRepository;
-  const repositoryInfo = await readArtifactsRepositoryInfo(repositoryHandle);
-  const tokenResult =
-    readArtifactsTokenCandidate(createdRepository) ??
-    (await createArtifactsRepositoryToken({
-      repositoryHandle,
       scope: "write",
       ttlSeconds: tokenTtlSeconds,
-      missingTokenMessage: "Artifacts repository did not provide a repo token",
-    }));
-  const token = readArtifactsToken(
-    tokenResult,
-    "Artifacts token result did not include plaintext token data",
-  );
-  const gitRemoteUrl =
-    readStringProperty(repositoryInfo, "remote") ??
-    readStringProperty(createdRepository, "remote") ??
-    readStringProperty(repositoryHandle, "remote") ??
-    createLocalGitRemoteUrl(repositoryName);
+    });
+    lineage = existingSourceRepository?.lineage;
+    resolvedDeployBranch = existingSourceRepository!.deployBranch;
+    resolvedGitRemoteUrl = existingSourceRepository!.gitRemoteUrl;
+  }
+
+  const tokenResult = createdRepository !== undefined
+    ? {
+        plaintext: createdRepository.token,
+        expiresAt: createdRepository.tokenExpiresAt,
+      }
+    : existingRepositoryToken;
+
+  if (tokenResult === undefined) {
+    throw new Error("Artifacts repository token was not returned");
+  }
 
   return {
     sourceRepository: {
       artifactsNamespace,
       repositoryName,
-      deployBranch:
-        readStringProperty(repositoryInfo, "defaultBranch") ??
-        readStringProperty(repositoryInfo, "default_branch") ??
-        input.appRecord.sourceRepository?.deployBranch ??
-        deployBranch,
-      gitRemoteUrl,
+      deployBranch: resolvedDeployBranch,
+      gitRemoteUrl: resolvedGitRemoteUrl,
       // Only attach lineage when forking produced it; exact optional property
       // types forbid an explicit undefined.
       ...(lineage !== undefined ? { lineage } : {}),
     },
     credential: {
       username: "x",
-      password: token,
-      expiresAt: readArtifactsTokenExpiresAt(tokenResult, tokenTtlSeconds),
+      password: tokenResult.plaintext,
+      expiresAt: tokenResult.expiresAt,
       scopes: ["clone", "pull", "push"],
     },
+    // Binding-backed repositories rely on real Artifacts push events for builds.
+    requiresPushEventWiring: true,
   };
 }
 
 // Repo-level `artifacts.repo:pushed` queue wiring is intentionally sequenced by
 // ApplicationManager after these source coordinates are saved. See
-// artifacts-event-subscriptions.ts for the account REST SHIM used until a binding
-// can manage event subscriptions directly.
+// ArtifactsManager composes the management-only Event Subscriptions adapter.
 
 // Forks the platform-owned golden template repository into the per-app repo and
 // returns the fork result plus the lineage to persist (ADR-0004). The golden
 // repo is produced by the bootstrap tooling; a missing/unforkable golden repo is
 // a hard error so the gap is visible rather than silently shipping an empty repo.
 async function forkGoldenTemplateRepository(input: {
-  artifacts: ArtifactsCreateBinding;
+  artifacts: ArtifactsManager;
   templateId: string;
   appRepositoryName: string;
   appId: string;
 }): Promise<{
-  createdRepository: unknown;
+  createdRepository: ArtifactsCreateRepoResult;
   lineage: SourceRepository["lineage"];
 }> {
   const goldenName = goldenTemplateRepositoryName(input.templateId);
 
-  if (typeof input.artifacts.get !== "function") {
-    throw new Error(
-      "Artifacts binding does not support get(); cannot fork golden template repo",
-    );
-  }
-
-  const goldenHandle = await input.artifacts.get(goldenName);
-
-  if (typeof goldenHandle.fork !== "function") {
-    log.error(
-      `Artifacts golden template repo was not forkable: ${JSON.stringify({
-        namespace: artifactsNamespace,
-        goldenName,
-        appRepositoryName: input.appRepositoryName,
-        handle: describeArtifactsBindingValue(goldenHandle),
-      })}`,
-    );
-
-    throw new Error(
-      `golden template repository ${goldenName} was not found or is not forkable`,
-    );
-  }
-
-  const createdRepository = await goldenHandle.fork(input.appRepositoryName, {
-    description: `Source repository for ${input.appId} (forked from ${goldenName})`,
-    readOnly: false,
-    // Only the deploy branch is needed for the tenant working copy.
-    defaultBranchOnly: true,
+  const createdRepository = await input.artifacts.forkRepository({
+    sourceRepositoryName: goldenName,
+    targetRepositoryName: input.appRepositoryName,
+    options: {
+      description: `Source repository for ${input.appId} (forked from ${goldenName})`,
+      readOnly: false,
+      // Only the deploy branch is needed for the tenant working copy.
+      defaultBranchOnly: true,
+    },
   });
 
   return {
@@ -312,7 +267,7 @@ async function forkGoldenTemplateRepository(input: {
       templateRepositoryName: goldenName,
       // Best-effort: record the golden HEAD as the baseline commit when the
       // handle exposes a readable log; never fail preparation over it.
-      ...(await readGoldenBaselineCommitSha(goldenHandle)),
+      ...(await readGoldenBaselineCommitSha(input.artifacts, goldenName)),
     },
   };
 }
@@ -320,29 +275,14 @@ async function forkGoldenTemplateRepository(input: {
 // Best-effort read of the golden repo HEAD commit for lineage. Returns an empty
 // object (so the spread adds nothing) when the log is unavailable or unparsable.
 async function readGoldenBaselineCommitSha(
-  goldenHandle: unknown,
+  artifacts: ArtifactsManager,
+  repositoryName: string,
 ): Promise<{ baselineCommitSha?: string }> {
-  const isAccessibleHandle = goldenHandle !== null &&
-    (typeof goldenHandle === "object" || typeof goldenHandle === "function");
-
-  if (!isAccessibleHandle) {
-    return {};
-  }
-
-  const logMethod = (goldenHandle as { log?: unknown })["log"];
-
-  if (typeof logMethod !== "function") {
-    return {};
-  }
-
   try {
-    const log = await (goldenHandle as {
-      log(options: { ref: string; limit: number }): Promise<unknown>;
-    }).log({ ref: deployBranch, limit: 1 });
-    const commits = isRecord(log) ? log["commits"] : undefined;
-    const head = Array.isArray(commits) ? commits[0] : undefined;
-    const commitSha =
-      readStringProperty(head, "id") ?? readStringProperty(head, "hash");
+    const commitSha = await artifacts.readLatestCommitSha({
+      repositoryName,
+      branch: deployBranch,
+    });
 
     return commitSha !== undefined ? { baselineCommitSha: commitSha } : {};
   } catch {
@@ -383,6 +323,8 @@ function createLocalPreparedSourceRepository(
       expiresAt: new Date(Date.now() + tokenTtlSeconds * 1000).toISOString(),
       scopes: ["clone", "pull", "push"],
     },
+    // Local placeholders use the dev-only simulated push path in tests and smoke.
+    requiresPushEventWiring: false,
   };
 }
 
@@ -403,46 +345,26 @@ function createLocalMintedSourceRepositoryCredential(
   };
 }
 
-async function getArtifactsRepository(
-  artifacts: ArtifactsCreateBinding,
-  repositoryName: string,
-): Promise<unknown> {
-  if (typeof artifacts.get === "function") {
-    return artifacts.get(repositoryName);
-  }
-
-  return artifacts.create(repositoryName, {
-    description: `Source repository ${repositoryName}`,
-    readOnly: false,
-    setDefaultBranch: deployBranch,
-  });
-}
-
-async function getExistingArtifactsRepository(
-  artifacts: ArtifactsCreateBinding,
-  repositoryName: string,
-): Promise<unknown> {
-  if (typeof artifacts.get !== "function") {
-    throw new Error(
-      "Artifacts binding does not support get(); cannot mint source repository token",
-    );
-  }
-
-  return artifacts.get(repositoryName);
-}
-
 function createCredentialFromToken(
-  tokenResult: unknown,
+  tokenResult: ArtifactsCreateTokenResult,
 ): SourceRepositoryCredential {
   return {
     username: "x",
-    password: readArtifactsToken(
-      tokenResult,
-      "Artifacts token result did not include plaintext token data",
-    ),
-    expiresAt: readArtifactsTokenExpiresAt(tokenResult, tokenTtlSeconds),
+    password: tokenResult.plaintext,
+    expiresAt: tokenResult.expiresAt,
     scopes: ["clone", "pull", "push"],
   };
+}
+
+function readStringProperty(value: unknown, propertyName: string): string | undefined {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+
+  const propertyValue = value[propertyName];
+  return typeof propertyValue === "string" && propertyValue.length > 0
+    ? propertyValue
+    : undefined;
 }
 
 function createLocalGitRemoteUrl(repositoryName: string): string {

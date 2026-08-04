@@ -17,7 +17,7 @@
  * tenant, so the verified user subject deterministically yields both ids.
  */
 import { createRemoteJWKSet, jwtVerify } from "jose";
-import { isRecord } from "./util/records.js";
+import { isRecord } from "./lib.js";
 
 // Resolved, trustworthy caller. `actorId` is always present so services can
 // attribute policy decisions and deployments without reading the request body.

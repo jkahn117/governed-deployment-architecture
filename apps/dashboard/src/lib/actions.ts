@@ -1,8 +1,10 @@
 "use server";
 
 import type {
+  ArchiveAppResponse,
   ApproveBuildResponse,
   DiffAppSourceResponse,
+  GetAppConfigResponse,
   GetAppDeploymentInstructionsResponse,
   GetAppLogsResponse,
   GetPlatformOverviewResponse,
@@ -13,7 +15,9 @@ import type {
 
 import {
   approveBuild,
+  archiveApp,
   diffAppSource,
+  getAppConfig,
   getAppDeploymentInstructions,
   getAppLogs,
   getPlatformOverview,
@@ -27,7 +31,15 @@ import {
   type MetricsOverviewResult,
 } from "@/lib/metrics-types";
 
-// Server action for the dashboard's ONLY write: a verified human approves a
+// Server action for initial archive requests and failed-cleanup retries. The
+// control plane resolves identity, enforces policy, and owns lifecycle mutation.
+export async function archiveAppAction(
+  appId: string,
+): Promise<ControlPlaneResult<ArchiveAppResponse>> {
+  return archiveApp(appId);
+}
+
+// Server action through which a verified human approves a
 // preview-ready build for deployment. Defined as a "use server" action so the
 // interactive (client) build view can invoke it while the control-plane call —
 // and the forwarded Access identity — stay server-side. Returns the discriminated
@@ -114,6 +126,15 @@ export async function getAppLogsAction(
   appId: string,
 ): Promise<ControlPlaneResult<GetAppLogsResponse>> {
   return getAppLogs(appId);
+}
+
+// Server action for the Config tab: fetches the platform-synthesized wrangler
+// config persisted on the latest deployment. Keeps the control-plane call and
+// forwarded identity server-side.
+export async function getAppConfigAction(
+  appId: string,
+): Promise<ControlPlaneResult<GetAppConfigResponse>> {
+  return getAppConfig(appId);
 }
 
 export async function getPlatformOverviewDataAction(

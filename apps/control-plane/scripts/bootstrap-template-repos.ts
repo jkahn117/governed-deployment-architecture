@@ -10,10 +10,11 @@
  * create response is the source of truth for the Git remote and initial token.
  */
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdtempSync, rmSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parse } from "jsonc-parser";
 
 // Template ids MUST match @gda/template-registry and the directory names under
 // templates/. Keep this list in sync when a new template is added.
@@ -128,21 +129,9 @@ async function tryGetRepo(
 }
 
 function createRestArtifactsClient(): ArtifactsClient {
-  const accountId = process.env["CLOUDFLARE_ACCOUNT_ID"];
-  const apiToken = process.env["CLOUDFLARE_API_TOKEN"];
+  const accountId = resolveAccountId();
+  const apiToken = resolveApiToken();
   const namespace = process.env["ARTIFACTS_NAMESPACE"] ?? "gda";
-
-  if (accountId === undefined || accountId.length === 0) {
-    throw new Error(
-      "Artifacts bootstrap requires CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN.",
-    );
-  }
-
-  if (apiToken === undefined || apiToken.length === 0) {
-    throw new Error(
-      "Artifacts bootstrap requires CLOUDFLARE_API_TOKEN with Artifacts permissions.",
-    );
-  }
 
   const baseUrl = `https://api.cloudflare.com/client/v4/accounts/${accountId}` +
     `/artifacts/namespaces/${namespace}`;
@@ -187,6 +176,90 @@ function createRestArtifactsClient(): ArtifactsClient {
       });
     },
   };
+}
+
+// Local operators can reuse Wrangler login without placing account or token
+// values on the command line. Explicit environment values still win for CI.
+function resolveAccountId(): string {
+  const environmentAccountId = process.env["CLOUDFLARE_ACCOUNT_ID"];
+
+  if (environmentAccountId !== undefined && environmentAccountId.length > 0) {
+    return environmentAccountId;
+  }
+
+  const configuredAccountId = readConfiguredControlPlaneAccountId();
+
+  if (configuredAccountId !== undefined) {
+    return configuredAccountId;
+  }
+
+  const identity = readWranglerJson(["whoami", "--json"]);
+  const accounts = isRecord(identity) && Array.isArray(identity["accounts"])
+    ? identity["accounts"].filter(isRecord)
+    : [];
+
+  if (accounts.length === 1) {
+    const accountId = accounts[0]?.["id"];
+    if (typeof accountId === "string" && accountId.length > 0) {
+      return accountId;
+    }
+  }
+
+  throw new Error(
+    "Artifacts bootstrap could not choose an account. Configure vars.CONTROL_PLANE_ACCOUNT_ID in apps/control-plane/wrangler.jsonc or set CLOUDFLARE_ACCOUNT_ID.",
+  );
+}
+
+function resolveApiToken(): string {
+  const environmentToken = process.env["CLOUDFLARE_API_TOKEN"];
+
+  if (environmentToken !== undefined && environmentToken.length > 0) {
+    return environmentToken;
+  }
+
+  const credentials = readWranglerJson(["auth", "token", "--json"]);
+  const token = isRecord(credentials) ? credentials["token"] : undefined;
+
+  if (typeof token !== "string" || token.length === 0) {
+    throw new Error(
+      "Artifacts bootstrap requires a Wrangler login or CLOUDFLARE_API_TOKEN with Artifacts permissions.",
+    );
+  }
+
+  return token;
+}
+
+function readConfiguredControlPlaneAccountId(): string | undefined {
+  const configPath = join(repoRoot, "apps", "control-plane", "wrangler.jsonc");
+  let config: unknown;
+
+  try {
+    config = parse(readFileSync(configPath, "utf8")) as unknown;
+  } catch (error: unknown) {
+    if (isRecord(error) && error["code"] === "ENOENT") {
+      return undefined;
+    }
+    throw error;
+  }
+
+  const vars = isRecord(config) && isRecord(config["vars"]) ? config["vars"] : undefined;
+  const accountId = vars?.["CONTROL_PLANE_ACCOUNT_ID"];
+
+  return typeof accountId === "string" && accountId.length > 0 ? accountId : undefined;
+}
+
+function readWranglerJson(args: string[]): unknown {
+  const output = execFileSync(
+    "pnpm",
+    ["--filter", "@gda/control-plane", "exec", "wrangler", ...args],
+    { cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] },
+  );
+
+  return JSON.parse(output) as unknown;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 async function requestRestArtifact<T>(input: {

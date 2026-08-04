@@ -5,7 +5,9 @@ import {
   type BuildSession,
   type ArtifactsRepoPushedEvent,
   type MockArtifactsPushEvent,
+  type WfpDeployedConfig,
   approveBuildResponseSchema,
+  archiveAppResponseSchema,
   createAppResponseSchema,
   enqueueMockArtifactsPushResponseSchema,
   findBuildAttemptBySourceResponseSchema,
@@ -34,23 +36,33 @@ import {
   workerAppStarterTemplateId,
   workerAppStarterTemplateVersionId,
 } from "@gda/template-registry";
-import { createControlPlaneApp } from "../src/http/app.js";
+import { createControlPlaneApp } from "../src/api/app.js";
 import {
   type ControlPlaneRepository,
   createInMemoryControlPlaneRepository,
-} from "../src/persistence/repository.js";
-import type { BuildRunner } from "../src/build-runner/build-runner.js";
-import { createStubBuildRunner } from "../src/build-runner/stub-build-runner.js";
-import { createStubDeployer } from "../src/deploy/stub-deployer.js";
+} from "../src/platforms/repository/repository.js";
+import type { BuildRunner } from "../src/platforms/build-runner/build-runner.js";
+import { createStubBuildRunner } from "../src/platforms/build-runner/stub-build-runner.js";
+import { createStubDeployer } from "../src/platforms/deploy/stub-deployer.js";
 import {
   type ArtifactStore,
   createInMemoryArtifactStore,
-} from "../src/built-artifacts/in-memory-artifact-store.js";
+} from "../src/platforms/artifact-store.js";
 import { executeBuild } from "../src/builds/build-phase.js";
+import { resolveArtifactsManager } from "../src/platforms/artifacts/artifacts-manager.js";
 import { executePromotion } from "../src/builds/promotion-phase.js";
 import { finishFailedBuild } from "../src/builds/terminal-failure.js";
-import type { Deployer } from "../src/deploy/deployer.js";
+import type { Deployer, DeployerForTarget } from "../src/platforms/deploy/deployer.js";
 import { handleArtifactsPushQueueBatch } from "../src/builds/artifacts-push-queue.js";
+import { compose } from "../src/compose.js";
+
+// These tests run without WFP config, so every deploy target resolves to the
+// same deployer. Which adapter a target selects is covered by
+// deployer-selection.test.ts; these cases only need promotion to reach deploy.
+function alwaysDeployWith(deployer: Deployer): DeployerForTarget {
+  return async () => deployer;
+}
+import { createStubAppCapabilities } from "../src/platforms/app-capabilities.js";
 
 type TestWorkflowCreate = {
   id: string | undefined;
@@ -70,6 +82,15 @@ type TestControlPlaneEnv = {
       status(): Promise<{ status: string }>;
     }>;
   };
+  ARCHIVE_APP_WORKFLOW: {
+    created: string[];
+    restarted: string[];
+    create(options: { id: string; params: { appId: string } }): Promise<{ id: string }>;
+    get(instanceId: string): Promise<{
+      status(): Promise<{ status: string }>;
+      restart(): Promise<void>;
+    }>;
+  };
   BUILD_SESSIONS: {
     getByName(name: string): TestBuildSessionObject;
   };
@@ -77,10 +98,16 @@ type TestControlPlaneEnv = {
     sent: MockArtifactsPushEvent[];
     send(message: MockArtifactsPushEvent): Promise<void>;
   };
-  ARTIFACTS: {
+  ARTIFACTS?: {
     get(repositoryName: string): Promise<{
-      info(): Promise<{ remote: string }>;
-      createToken(scope: string, ttlSeconds: number): Promise<{ token: string }>;
+      remote: string;
+      defaultBranch: string;
+      createToken(scope: "read" | "write", ttlSeconds: number): Promise<{
+        id: string;
+        plaintext: string;
+        scope: "read" | "write";
+        expiresAt: string;
+      }>;
     }>;
   };
   ENABLE_MOCK_ARTIFACTS_PUSH: "true";
@@ -146,10 +173,8 @@ describe("control-plane API", () => {
         id: body.app.id,
         tenantId: "tenant-1",
         slug: "demo-app",
-        projectName: expect.stringMatching(/^[a-z]+-[a-z]+-[a-f0-9]{8}$/),
         templateId: staticAppStarterTemplateId,
         templateVersionId: staticAppStarterTemplateVersionId,
-        platformHostname: "demo-app.apps.gda.local",
       },
       policyDecision: {
         tenantId: "tenant-1",
@@ -159,6 +184,10 @@ describe("control-plane API", () => {
         reasons: ["policy checks passed"],
       },
     });
+    // New apps no longer store projectName or platformHostname (slug is the
+    // canonical naming identity; hostname is derived from slug + config).
+    expect(body.app.projectName).toBeUndefined();
+    expect(body.app.platformHostname).toBeUndefined();
     expect(body.app.sourceRepository).toBeUndefined();
     expect(body.sourceRepository).toBeUndefined();
     expect(body.credential).toBeUndefined();
@@ -181,26 +210,54 @@ describe("control-plane API", () => {
     });
   });
 
+  it("archives an app and starts deterministic cleanup after recording policy", async () => {
+    const controlPlane = createTestControlPlaneApp();
+    const created = createAppResponseSchema.parse(await (await createTestApp(controlPlane)).json());
+
+    const response = await postJson(controlPlane, "/operations/archiveApp", {
+      appId: created.app.id,
+    });
+    const body = archiveAppResponseSchema.parse(await response.json());
+    const testEnv = readTestEnv(controlPlane);
+
+    expect(response.status).toBe(202);
+    expect(body.app).toMatchObject({
+      id: created.app.id,
+      status: "archived",
+      capabilityGrants: [],
+      archiveCleanup: {
+        status: "pending",
+        workflowInstanceId: `archive-app-${created.app.id}`,
+      },
+    });
+    expect(body.policyDecision).toMatchObject({
+      operation: "archive_app",
+      decision: "allow",
+    });
+    expect(testEnv.ARCHIVE_APP_WORKFLOW.created).toEqual([`archive-app-${created.app.id}`]);
+  });
+
   it("resolves app slugs to stable WFP script names for the app router", async () => {
     const controlPlane = createTestControlPlaneApp();
-    const createResponse = await createTestApp(controlPlane);
-    const createBody = createAppResponseSchema.parse(await createResponse.json());
+    const prepared = await createPreparedTestApp(controlPlane);
 
-    const routeResolution = await resolveAppRoute({
+    const result = await resolveAppRoute({
       repository: readTestRepository(controlPlane),
       slug: "demo-app",
     });
 
-    expect(routeResolution).toEqual({
-      slug: "demo-app",
-      scriptName: createBody.app.projectName,
-    });
+    expect(result.status).toBe("found");
+    if (result.status === "found") {
+      expect(result.resolution).toEqual({
+        slug: "demo-app",
+        scriptName: prepared.app.slug,
+      });
+    }
   });
 
   it("serves cacheable fetch route resolutions for the app router", async () => {
     const controlPlane = createTestControlPlaneApp();
-    const createResponse = await createTestApp(controlPlane);
-    const createBody = createAppResponseSchema.parse(await createResponse.json());
+    const prepared = await createPreparedTestApp(controlPlane);
 
     const response = await resolveAppRouteFetch({
       repository: readTestRepository(controlPlane),
@@ -212,7 +269,7 @@ describe("control-plane API", () => {
     expect(response.headers.get("Cache-Tag")).toBe(createAppRouteCacheTag("demo-app"));
     await expect(response.json()).resolves.toEqual({
       slug: "demo-app",
-      scriptName: createBody.app.projectName,
+      scriptName: prepared.app.slug,
     });
   });
 
@@ -222,11 +279,11 @@ describe("control-plane API", () => {
     await expect(resolveAppRoute({
       repository: readTestRepository(controlPlane),
       slug: "missing-app",
-    })).resolves.toBeUndefined();
+    })).resolves.toEqual({ status: "not-found", reason: "app-not-found" });
     await expect(resolveAppRoute({
       repository: readTestRepository(controlPlane),
       slug: "Invalid_App",
-    })).resolves.toBeUndefined();
+    })).resolves.toEqual({ status: "not-found", reason: "app-not-found" });
 
     const fetchResponse = await resolveAppRouteFetch({
       repository: readTestRepository(controlPlane),
@@ -234,6 +291,7 @@ describe("control-plane API", () => {
     });
 
     expect(fetchResponse.status).toBe(404);
+    expect(fetchResponse.headers.get("Cache-Control")).toBe("no-store");
   });
 
   it("lists apps for the caller's tenant only", async () => {
@@ -316,8 +374,9 @@ describe("control-plane API", () => {
     const body = getAppDeploymentInstructionsResponseSchema.parse(await response.json());
     expect(body.productionUrl).toBe("https://demo-app.apps.example.com/");
     expect(body.dashboardUrl).toBe(`https://dashboard.example.com/apps/${createBody.app.id}`);
-    // platformHostname is the host of the same production URL, not a `.local` guess.
-    expect(body.app.platformHostname).toBe("demo-app.apps.example.com");
+    // New apps no longer store platformHostname; the read path derives the
+    // hostname from slug + router config.
+    expect(body.app.platformHostname).toBeUndefined();
   });
 
   it("prepares a source repository behind policy", async () => {
@@ -325,9 +384,7 @@ describe("control-plane API", () => {
     const createResponse = await createTestApp(controlPlane);
     const createBody = createAppResponseSchema.parse(await createResponse.json());
 
-    const response = await postJson(controlPlane, "/operations/prepareSourceRepository", {
-      appId: createBody.app.id,
-    });
+    const response = await prepareTestSourceRepository(controlPlane, createBody.app.id);
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toMatchObject({
@@ -335,13 +392,13 @@ describe("control-plane API", () => {
         id: createBody.app.id,
         sourceRepository: {
           artifactsNamespace: "gda",
-          repositoryName: createBody.app.projectName,
+          repositoryName: createBody.app.slug,
           deployBranch: "main",
-          gitRemoteUrl: `https://artifacts.local/gda/${createBody.app.projectName}.git`,
+          gitRemoteUrl: `https://artifacts.local/gda/${createBody.app.slug}.git`,
         },
       },
       sourceRepository: {
-        repositoryName: createBody.app.projectName,
+        repositoryName: createBody.app.slug,
       },
       credential: {
         username: `gda-${createBody.app.id}`,
@@ -355,9 +412,7 @@ describe("control-plane API", () => {
     const createResponse = await createTestApp(controlPlane);
     const createBody = createAppResponseSchema.parse(await createResponse.json());
 
-    const prepareResponse = await postJson(controlPlane, "/operations/prepareSourceRepository", {
-      appId: createBody.app.id,
-    });
+    const prepareResponse = await prepareTestSourceRepository(controlPlane, createBody.app.id);
     expect(prepareResponse.status).toBe(200);
 
     const response = await postJson(controlPlane, "/operations/mintSourceRepositoryCredential", {
@@ -368,12 +423,15 @@ describe("control-plane API", () => {
     await expect(response.json()).resolves.toMatchObject({
       sourceRepository: {
         artifactsNamespace: "gda",
-        repositoryName: createBody.app.projectName,
+        repositoryName: createBody.app.slug,
         deployBranch: "main",
-        gitRemoteUrl: `https://artifacts.local/gda/${createBody.app.projectName}.git`,
+        // Mint returns the sourceRepository persisted during prepare (which uses
+        // the local placeholder since prepareTestSourceRepository strips the
+        // ARTIFACTS binding); the Artifacts binding is only used for the token.
+        gitRemoteUrl: `https://artifacts.local/gda/${createBody.app.slug}.git`,
       },
       credential: {
-        username: `gda-${createBody.app.id}`,
+        username: "x",
         scopes: ["clone", "pull", "push"],
       },
     });
@@ -533,21 +591,22 @@ describe("control-plane API", () => {
       status: buildEvent.status,
     }))).toEqual([
       { sequence: 0, stage: "queue-build", status: "completed" },
-      { sequence: 1, stage: "checkout-source", status: "running" },
-      { sequence: 2, stage: "checkout-source", status: "completed" },
-      { sequence: 3, stage: "validate-template", status: "running" },
-      { sequence: 4, stage: "validate-template", status: "completed" },
-      { sequence: 5, stage: "install-dependencies", status: "running" },
-      { sequence: 6, stage: "install-dependencies", status: "completed" },
-      { sequence: 7, stage: "run-build", status: "running" },
-      { sequence: 8, stage: "run-build", status: "completed" },
-      { sequence: 9, stage: "publish-artifact", status: "running" },
-      { sequence: 10, stage: "publish-artifact", status: "completed" },
+      { sequence: 1, stage: "start-build", status: "running" },
+      { sequence: 2, stage: "checkout-source", status: "running" },
+      { sequence: 3, stage: "checkout-source", status: "completed" },
+      { sequence: 4, stage: "validate-template", status: "running" },
+      { sequence: 5, stage: "validate-template", status: "completed" },
+      { sequence: 6, stage: "install-dependencies", status: "running" },
+      { sequence: 7, stage: "install-dependencies", status: "completed" },
+      { sequence: 8, stage: "run-build", status: "running" },
+      { sequence: 9, stage: "run-build", status: "completed" },
+      { sequence: 10, stage: "publish-artifact", status: "running" },
+      { sequence: 11, stage: "publish-artifact", status: "completed" },
       // serve-preview + preview-ready: new events from the approval gate flow.
-      { sequence: 11, stage: "serve-preview", status: "running" },
-      { sequence: 12, stage: "serve-preview", status: "completed" },
-      { sequence: 13, stage: "preview-ready", status: "completed" },
-      { sequence: 14, stage: "promote-production", status: "completed" },
+      { sequence: 12, stage: "serve-preview", status: "running" },
+      { sequence: 13, stage: "serve-preview", status: "completed" },
+      { sequence: 14, stage: "preview-ready", status: "completed" },
+      { sequence: 15, stage: "promote-production", status: "completed" },
     ]);
 
     const snapshotResponse = await postJson(
@@ -581,7 +640,7 @@ describe("control-plane API", () => {
 
     const baseSourceIdentity = {
       artifactsNamespace: sourceRepository.artifactsNamespace,
-      repositoryName: sourceRepository.repositoryName,
+      repositoryName: sourceRepository.repositoryName ?? createBody.app.slug,
       ref: "refs/heads/main",
       deployBranch: sourceRepository.deployBranch,
     };
@@ -702,7 +761,7 @@ describe("control-plane API", () => {
       templateVersionId: staticAppStarterTemplateVersionId,
       manifestHash: `stub-manifest-${staticAppStarterTemplateVersionId}`,
     });
-    const archive = await artifactStore.get({ artifactIdentity });
+    const archive = await artifactStore.get({ appId: createBody.app.id, artifactIdentity });
 
     expect(archive).toBeDefined();
     expect(new TextDecoder().decode(archive?.bytes)).toContain(
@@ -739,7 +798,7 @@ describe("control-plane API", () => {
     expect(appRecord?.capabilityGrants).toEqual([
       expect.objectContaining({
         capability: "d1",
-        resourceRef: `d1-local-${createBody.app.id}`,
+        resourceRef: `gda-${createBody.app.slug}`,
         status: "enabled",
       }),
       expect.objectContaining({
@@ -804,7 +863,7 @@ describe("control-plane API", () => {
 
     await handleArtifactsPushQueueBatch({
       repository: readTestRepository(controlPlane),
-      env: testEnv,
+      services: (await compose(testEnv))!,
       messages: [{ body: testEnv.ARTIFACTS_PUSH_QUEUE.sent[0] }],
     });
 
@@ -874,7 +933,7 @@ describe("control-plane API", () => {
       source: {
         type: "artifacts.repo",
         namespace: createBody.sourceRepository.artifactsNamespace,
-        repoName: createBody.sourceRepository.repositoryName,
+        repoName: createBody.sourceRepository.repositoryName ?? createBody.app.slug,
       },
       payload: {
         ref: "refs/heads/main",
@@ -887,7 +946,7 @@ describe("control-plane API", () => {
 
     await handleArtifactsPushQueueBatch({
       repository,
-      env: testEnv,
+      services: (await compose(testEnv))!,
       messages: [{ body: event }],
     });
 
@@ -941,7 +1000,7 @@ describe("control-plane API", () => {
       tenantId: createBody.app.tenantId,
       sourceIdentity: {
         artifactsNamespace: sourceRepository.artifactsNamespace,
-        repositoryName: sourceRepository.repositoryName,
+        repositoryName: sourceRepository.repositoryName ?? createBody.app.slug,
         ref: "refs/heads/main",
         commitSha: "5555555555555555555555555555555555555555",
         deployBranch: sourceRepository.deployBranch,
@@ -1147,6 +1206,123 @@ function createTestControlPlaneApp(): ReturnType<typeof createControlPlaneApp> {
   testRepositoriesByControlPlane.set(controlPlane, repository);
   return controlPlane;
 }
+
+// Config-tab read: returns the platform-synthesized wrangler config persisted on
+// the latest deployment. Tests tenant isolation, empty state, and config present.
+describe("getAppConfig", () => {
+  it("returns 404 when the app is missing or owned by another tenant", async () => {
+    const controlPlane = createTestControlPlaneApp();
+
+    const missing = await postJson(controlPlane, "/operations/getAppConfig", {
+      appId: "app_missing",
+    });
+    expect(missing.status).toBe(404);
+
+    const created = await createPreparedTestApp(controlPlane);
+    const otherTenant = await postJson(
+      controlPlane,
+      "/operations/getAppConfig",
+      { appId: created.app.id },
+      { tenantId: "tenant-other", actorId: "actor-other" },
+    );
+    expect(otherTenant.status).toBe(404);
+  });
+
+  it("returns empty config when no deployment exists", async () => {
+    const controlPlane = createTestControlPlaneApp();
+    const created = await createPreparedTestApp(controlPlane);
+
+    const response = await postJson(controlPlane, "/operations/getAppConfig", {
+      appId: created.app.id,
+    });
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as Record<string, unknown>;
+    expect(body).toEqual({});
+  });
+
+  it("returns the persisted config when a deployment with wfpDeployedConfig exists", async () => {
+    const controlPlane = createTestControlPlaneApp();
+    const repository = readTestRepository(controlPlane);
+    const created = await createPreparedTestApp(controlPlane);
+
+    // Persist a deployment with a platform-synthesized config directly, mirroring
+    // what the promotion phase would save after a real WFP worker deploy.
+    const config: WfpDeployedConfig = {
+      main_module: "_worker.js",
+      compatibility_date: "2026-06-15",
+      observability: { enabled: true },
+      assets: { config: { not_found_handling: "single-page-application" } },
+      bindings: [
+        { type: "assets", name: "ASSETS" },
+        { type: "d1", name: "DB", id: "db-uuid-123" },
+        {
+          type: "service",
+          name: "AI",
+          service: "gda-ai-gatekeeper",
+          entrypoint: "AiGatekeeperEntrypoint",
+          props: { appId: created.app.id },
+        },
+      ],
+      tags: [
+        "tenant:tenant-1",
+        `app_id:${created.app.id}`,
+        "app_name:test-app-1234abcd",
+      ],
+    };
+
+    await repository.saveDeployment({
+      id: "deployment-1",
+      appId: created.app.id,
+      tenantId: "tenant-1",
+      appVersionId: "version-1",
+      actorId: "actor-1",
+      status: "active",
+      target: "production",
+      policyDecisionId: "policy-1",
+      url: "https://test-app.gda.local/",
+      durationMs: 1000,
+      wfpDeployedConfig: config,
+      createdAt: "2026-07-28T00:00:00.000Z",
+      completedAt: "2026-07-28T00:00:01.000Z",
+    });
+
+    const response = await postJson(controlPlane, "/operations/getAppConfig", {
+      appId: created.app.id,
+    });
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { config?: WfpDeployedConfig };
+    expect(body.config).toEqual(config);
+  });
+
+  it("returns empty config when the deployment has no wfpDeployedConfig (stub deployer)", async () => {
+    const controlPlane = createTestControlPlaneApp();
+    const repository = readTestRepository(controlPlane);
+    const created = await createPreparedTestApp(controlPlane);
+
+    // Persist a deployment without wfpDeployedConfig, as the stub deployer would.
+    await repository.saveDeployment({
+      id: "deployment-stub",
+      appId: created.app.id,
+      tenantId: "tenant-1",
+      appVersionId: "version-1",
+      actorId: "actor-1",
+      status: "active",
+      target: "production",
+      policyDecisionId: "policy-1",
+      url: "https://test-app.gda.local/",
+      durationMs: 0,
+      createdAt: "2026-07-28T00:00:00.000Z",
+      completedAt: "2026-07-28T00:00:01.000Z",
+    });
+
+    const response = await postJson(controlPlane, "/operations/getAppConfig", {
+      appId: created.app.id,
+    });
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as Record<string, unknown>;
+    expect(body).toEqual({});
+  });
+});
 
 // Diff-tab read: retained AppVersions newest-first, with optional path summaries
 // from the producing build's source-change-summary event.
@@ -1384,14 +1560,18 @@ describe("diffAppSource", () => {
       }],
     ]);
 
-    testEnv.ARTIFACTS.get = async (name: string) => {
+    testEnv.ARTIFACTS!.get = async (name: string) => {
       expect(name).toBe(repositoryName);
       return {
-        async info() {
-          return { remote: `https://artifacts.example/gda/${name}.git` };
-        },
+        remote: `https://artifacts.example/gda/${name}.git`,
+        defaultBranch: "main",
         async createToken() {
-          return { token: "unused-for-content-diff" };
+          return {
+            id: "unused-token-id",
+            plaintext: "unused-for-content-diff",
+            scope: "read" as const,
+            expiresAt: "2026-07-29T00:15:00.000Z",
+          };
         },
         async readCommit(hash: string) {
           const commit = commits.get(hash);
@@ -1507,9 +1687,7 @@ async function createPreparedTestApp(
   const createResponse = await createTestApp(controlPlane);
   const createBody = createAppResponseSchema.parse(await createResponse.json());
 
-  const prepareResponse = await postJson(controlPlane, "/operations/prepareSourceRepository", {
-    appId: createBody.app.id,
-  });
+  const prepareResponse = await prepareTestSourceRepository(controlPlane, createBody.app.id);
   const prepareBody = prepareSourceRepositoryResponseSchema.parse(await prepareResponse.json());
 
   expect(prepareResponse.status).toBe(200);
@@ -1536,9 +1714,7 @@ async function createPreparedWorkerApp(
   });
   const createBody = createAppResponseSchema.parse(await createResponse.json());
 
-  const prepareResponse = await postJson(controlPlane, "/operations/prepareSourceRepository", {
-    appId: createBody.app.id,
-  });
+  const prepareResponse = await prepareTestSourceRepository(controlPlane, createBody.app.id);
   const prepareBody = prepareSourceRepositoryResponseSchema.parse(await prepareResponse.json());
 
   expect(prepareResponse.status).toBe(200);
@@ -1574,6 +1750,25 @@ async function postJson(
   }, testEnvsByControlPlane.get(controlPlane));
 }
 
+// Most HTTP tests intentionally exercise the local source-repository shim. The
+// checkout binding is restored immediately for subsequent build execution.
+async function prepareTestSourceRepository(
+  controlPlane: ReturnType<typeof createControlPlaneApp>,
+  appId: string,
+): Promise<Response> {
+  const env = readTestEnv(controlPlane);
+  const artifacts = env.ARTIFACTS;
+  delete env.ARTIFACTS;
+
+  try {
+    return await postJson(controlPlane, "/operations/prepareSourceRepository", { appId });
+  } finally {
+    if (artifacts !== undefined) {
+      env.ARTIFACTS = artifacts;
+    }
+  }
+}
+
 function readTestEnv(controlPlane: ReturnType<typeof createControlPlaneApp>): TestControlPlaneEnv {
   const testEnv = testEnvsByControlPlane.get(controlPlane);
 
@@ -1602,6 +1797,8 @@ function createTestControlPlaneEnv(repository: ControlPlaneRepository): TestCont
   const sent: MockArtifactsPushEvent[] = [];
   const purgedSlugs: string[] = [];
   const artifactStore = createInMemoryArtifactStore();
+  const archiveWorkflowsCreated: string[] = [];
+  const archiveWorkflowsRestarted: string[] = [];
 
   const getBuildSession = (name: string): TestBuildSessionObject => {
     const existingBuildSession = buildSessions.get(name);
@@ -1639,12 +1836,13 @@ function createTestControlPlaneEnv(repository: ControlPlaneRepository): TestCont
           const payload = { ...params, workflowInstanceId: instanceId };
           const buildSession = getBuildSession(params.buildAttemptId);
           // Simulate the Workflow: auto-approve (no real waitForEvent in test mode).
+          const artifactsManager = resolveArtifactsManager(testEnv.ARTIFACTS);
           const buildResult = await executeBuild({
             repository,
             buildSession,
             runner,
             artifactStore,
-            env: testEnv,
+            ...(artifactsManager !== undefined ? { artifactsManager } : {}),
             payload,
           });
           if (buildResult.status === "preview-ready") {
@@ -1652,7 +1850,7 @@ function createTestControlPlaneEnv(repository: ControlPlaneRepository): TestCont
               repository,
               buildSession,
               runner,
-              deployer,
+              deployerForTarget: alwaysDeployWith(deployer),
               appRouteCacheInvalidator: testEnv.APP_DIRECTORY,
               payload,
               buildResult,
@@ -1666,6 +1864,20 @@ function createTestControlPlaneEnv(repository: ControlPlaneRepository): TestCont
         return {
           async sendEvent(_event: unknown) {},
           async status() { return { status: "running" }; },
+        };
+      },
+    },
+    ARCHIVE_APP_WORKFLOW: {
+      created: archiveWorkflowsCreated,
+      restarted: archiveWorkflowsRestarted,
+      async create(options) {
+        archiveWorkflowsCreated.push(options.id);
+        return { id: options.id };
+      },
+      async get(instanceId) {
+        return {
+          async status() { return { status: "running" }; },
+          async restart() { archiveWorkflowsRestarted.push(instanceId); },
         };
       },
     },
@@ -1683,13 +1895,16 @@ function createTestControlPlaneEnv(repository: ControlPlaneRepository): TestCont
     ARTIFACTS: {
       async get(repositoryName) {
         return {
-          async info() {
-            return { remote: `https://artifacts.example/gda/${repositoryName}.git` };
-          },
+          remote: `https://artifacts.example/gda/${repositoryName}.git`,
+          defaultBranch: "main",
           async createToken(scope, ttlSeconds) {
-            expect(scope).toBe("read");
             expect(ttlSeconds).toBe(900);
-            return { token: "read-token" };
+            return {
+              id: "read-token-id",
+              plaintext: "read-token",
+              scope,
+              expiresAt: "2026-07-29T00:15:00.000Z",
+            };
           },
         };
       },
@@ -1771,12 +1986,13 @@ describe("control-plane build failure elevation", () => {
       workflowInstanceId: "workflow-retry-preview-ready",
     };
 
+    const artifactsManager = resolveArtifactsManager(readTestEnv(controlPlane).ARTIFACTS);
     const firstResult = await executeBuild({
       repository,
       buildSession: new TestBuildSessionObject(),
       runner: createStubBuildRunner(),
       artifactStore,
-      env: readTestEnv(controlPlane),
+      ...(artifactsManager !== undefined ? { artifactsManager } : {}),
       payload,
     });
     expect(firstResult.status).toBe("preview-ready");
@@ -1787,8 +2003,20 @@ describe("control-plane build failure elevation", () => {
 
     const eventsBeforeRetry = await repository.listBuildProgressEvents(payload.buildAttemptId);
     const failingRunner: BuildRunner = {
+      async checkoutAndInstall() {
+        throw new Error("retry must not rerun the sandbox build");
+      },
+      async build() {
+        throw new Error("retry must not rerun the sandbox build");
+      },
+      async publishArtifact() {
+        throw new Error("retry must not rerun the sandbox build");
+      },
       async run() {
         throw new Error("retry must not rerun the sandbox build");
+      },
+      async servePreview() {
+        throw new Error("retry must not re-serve the preview");
       },
       async readArtifactArchive() {
         throw new Error("retry must not reread the artifact archive");
@@ -1803,7 +2031,7 @@ describe("control-plane build failure elevation", () => {
       buildSession: new TestBuildSessionObject(),
       runner: failingRunner,
       artifactStore,
-      env: readTestEnv(controlPlane),
+      ...(artifactsManager !== undefined ? { artifactsManager } : {}),
       payload,
     });
 
@@ -1854,12 +2082,13 @@ describe("control-plane build failure elevation", () => {
       },
     };
 
+    const artifactsManager = resolveArtifactsManager(readTestEnv(controlPlane).ARTIFACTS);
     const buildResult = await executeBuild({
       repository,
       buildSession,
       runner,
       artifactStore,
-      env: readTestEnv(controlPlane),
+      ...(artifactsManager !== undefined ? { artifactsManager } : {}),
       payload,
     });
     expect(buildResult.status).toBe("preview-ready");
@@ -1872,7 +2101,7 @@ describe("control-plane build failure elevation", () => {
       repository,
       buildSession,
       runner,
-      deployer: failingDeployer,
+      deployerForTarget: alwaysDeployWith(failingDeployer),
       payload,
       buildResult,
     });
@@ -1939,12 +2168,13 @@ describe("control-plane build failure elevation", () => {
       },
     };
 
+    const artifactsManager = resolveArtifactsManager(readTestEnv(controlPlane).ARTIFACTS);
     const buildResult = await executeBuild({
       repository,
       buildSession,
       runner,
       artifactStore,
-      env: readTestEnv(controlPlane),
+      ...(artifactsManager !== undefined ? { artifactsManager } : {}),
       payload,
     });
     expect(buildResult.status).toBe("preview-ready");
@@ -1957,12 +2187,12 @@ describe("control-plane build failure elevation", () => {
       repository,
       buildSession,
       runner,
-      deployer,
-      migrationApplier: {
+      deployerForTarget: alwaysDeployWith(deployer),
+      appCapabilities: createStubAppCapabilities({
         async apply() {
           throw new Error("syntax error near products");
         },
-      },
+      }),
       payload,
       buildResult,
     });
@@ -2019,12 +2249,13 @@ describe("control-plane build failure elevation", () => {
 
     // Reach preview-ready, then simulate the Workflow's terminal-failure funnel
     // (top-level catch / approval timeout) writing terminal state.
+    const artifactsManager = resolveArtifactsManager(readTestEnv(controlPlane).ARTIFACTS);
     const buildResult = await executeBuild({
       repository,
       buildSession,
       runner,
       artifactStore,
-      env: readTestEnv(controlPlane),
+      ...(artifactsManager !== undefined ? { artifactsManager } : {}),
       payload,
     });
     expect(buildResult.status).toBe("preview-ready");
@@ -2084,56 +2315,83 @@ describe("control-plane build failure elevation", () => {
     const buildSession = new TestBuildSessionObject();
 
     // Runner that builds "successfully" but omits the required Vinext client
-    // asset marker, so the runtime artifact shape is incomplete.
+    // asset marker, so the runtime artifact shape is incomplete. run() stops at
+    // publish-artifact (serve-preview is now a separate call), and servePreview
+    // throws if reached — the contract check must fail before preview starts.
+    let servePreviewCalled = false;
     const violatingRunner: BuildRunner = {
       async cleanup() {},
       async readArtifactArchive() {
         throw new Error("archive must not be read when the contract fails");
       },
-      async run(input, hooks) {
-        for (const stage of [
-          "checkout-source",
-          "validate-template",
-          "run-build",
-          "publish-artifact",
-          "serve-preview",
-        ] as const) {
+      async servePreview() {
+        servePreviewCalled = true;
+        throw new Error("servePreview must not start when the contract fails");
+      },
+      async checkoutAndInstall(input, hooks) {
+        for (const stage of ["checkout-source", "validate-template", "install-dependencies"] as const) {
           await hooks?.onStage?.({ stage, status: "running" });
           await hooks?.onStage?.({ stage, status: "completed" });
         }
         return {
           status: "succeeded",
+          sandboxName: input.sandboxName,
+          workspaceDir: "/workspace/source",
+          durationMs: 1,
+        };
+      },
+      async build(_input, hooks) {
+        await hooks?.onStage?.({ stage: "run-build", status: "running" });
+        await hooks?.onStage?.({ stage: "run-build", status: "completed" });
+        return { status: "succeeded", logs: { stdout: "", stderr: "" }, durationMs: 1 };
+      },
+      async publishArtifact(input, hooks) {
+        await hooks?.onStage?.({ stage: "publish-artifact", status: "running" });
+        await hooks?.onStage?.({ stage: "publish-artifact", status: "completed" });
+        return {
+          status: "succeeded",
           manifestHash: "contract-violating-manifest",
           outputDirectory: input.outputDirectory,
           outputFiles: ["./server/index.js", "./client/app.js"],
-          previewUrl: undefined,
           logs: { stdout: "", stderr: "" },
           durationMs: 1,
         };
       },
+      async run() {
+        throw new Error("orchestration uses hybrid methods");
+      },
     };
 
+    const artifactsManager = resolveArtifactsManager(readTestEnv(controlPlane).ARTIFACTS);
     const buildResult = await executeBuild({
       repository,
       buildSession,
       runner: violatingRunner,
       artifactStore,
-      env: readTestEnv(controlPlane),
+      ...(artifactsManager !== undefined ? { artifactsManager } : {}),
       payload,
     });
 
     expect(buildResult.status).toBe("failed");
     if (buildResult.status === "failed") {
       expect(buildResult.failureMessage).toContain("template artifact contract violation");
-      expect(buildResult.failureMessage).toContain("missing required file: client/.assetsignore");
+      expect(buildResult.failureMessage).toContain("missing required file: index.html");
     }
+
+    // The contract failure must occur BEFORE serve-preview: the preview server
+    // never starts for output that will be rejected.
+    expect(servePreviewCalled).toBe(false);
 
     // Terminal failed build state with the contract message, and nothing archived.
     const failedBuildAttempt = await repository.getBuildAttempt(payload.buildAttemptId);
     expect(failedBuildAttempt).toMatchObject({ status: "failed", finishedAt: payload.now });
 
     const events = await repository.listBuildProgressEvents(payload.buildAttemptId);
-    expect(events.at(-1)).toMatchObject({ stage: "validate-template", status: "failed" });
+    expect(events).toContainEqual(expect.objectContaining({
+      stage: "validate-artifact-contract",
+      status: "failed",
+    }));
+    expect(events.at(-1)).toMatchObject({ stage: "build-failed", status: "failed" });
   });
 
   it("passes an Artifacts checkout source with a read token to the build runner", async () => {
@@ -2178,28 +2436,46 @@ describe("control-plane build failure elevation", () => {
       async readArtifactArchive() {
         return new TextEncoder().encode("archive");
       },
-      async run(input, hooks) {
+      async servePreview() {
+        return { status: "succeeded", previewUrl: undefined };
+      },
+      async checkoutAndInstall(input, hooks) {
         observedSource = input.source;
         for (const stage of [
           "checkout-source",
           "source-change-policy",
           "validate-template",
-          "run-build",
-          "publish-artifact",
-          "serve-preview",
+          "install-dependencies",
         ] as const) {
           await hooks?.onStage?.({ stage, status: "running" });
           await hooks?.onStage?.({ stage, status: "completed" });
         }
         return {
           status: "succeeded",
+          sandboxName: input.sandboxName,
+          workspaceDir: "/workspace/source",
+          durationMs: 1,
+        };
+      },
+      async build(_input, hooks) {
+        await hooks?.onStage?.({ stage: "run-build", status: "running" });
+        await hooks?.onStage?.({ stage: "run-build", status: "completed" });
+        return { status: "succeeded", logs: { stdout: "", stderr: "" }, durationMs: 1 };
+      },
+      async publishArtifact(input, hooks) {
+        await hooks?.onStage?.({ stage: "publish-artifact", status: "running" });
+        await hooks?.onStage?.({ stage: "publish-artifact", status: "completed" });
+        return {
+          status: "succeeded",
           manifestHash: "artifacts-checkout-manifest",
           outputDirectory: input.outputDirectory,
-          outputFiles: ["server/index.js", "client/.assetsignore"],
-          previewUrl: undefined,
+          outputFiles: ["index.html"],
           logs: { stdout: "", stderr: "" },
           durationMs: 1,
         };
+      },
+      async run() {
+        throw new Error("orchestration uses hybrid methods");
       },
     };
     const env = {
@@ -2207,25 +2483,30 @@ describe("control-plane build failure elevation", () => {
         async get(repositoryName: string) {
           expect(repositoryName).toBe(sourceRepository.repositoryName);
           return {
-            async info() {
-              return { remote: "https://artifacts.example/default/demo.git" };
-            },
+            remote: "https://artifacts.example/default/demo.git",
+            defaultBranch: "main",
             async createToken(scope: string, ttlSeconds: number) {
               expect(scope).toBe("read");
               expect(ttlSeconds).toBe(900);
-              return { token: "read-token" };
+              return {
+                id: "read-token-id",
+                plaintext: "read-token",
+                scope: "read" as const,
+                expiresAt: "2026-07-29T00:15:00.000Z",
+              };
             },
           };
         },
       },
     };
 
+    const artifactsManager = resolveArtifactsManager(env.ARTIFACTS);
     const buildResult = await executeBuild({
       repository,
       buildSession,
       runner,
       artifactStore,
-      env,
+      ...(artifactsManager !== undefined ? { artifactsManager } : {}),
       payload,
     });
 
@@ -2277,8 +2558,20 @@ describe("control-plane build failure elevation", () => {
     const buildSession = new TestBuildSessionObject();
     const runner: BuildRunner = {
       async cleanup() {},
+      async servePreview() {
+        throw new Error("runner must not serve preview when Artifacts binding is missing");
+      },
       async readArtifactArchive() {
         return new TextEncoder().encode("archive");
+      },
+      async checkoutAndInstall() {
+        throw new Error("runner must not build the template baseline");
+      },
+      async build() {
+        throw new Error("runner must not build the template baseline");
+      },
+      async publishArtifact() {
+        throw new Error("runner must not build the template baseline");
       },
       async run() {
         throw new Error("runner must not build the template baseline");
@@ -2346,20 +2639,36 @@ describe("control-plane build failure elevation", () => {
       let observedSource: unknown;
       const runner: BuildRunner = {
         async cleanup() {},
+        async servePreview() {
+          return { status: "succeeded", previewUrl: undefined };
+        },
         async readArtifactArchive() {
           return new TextEncoder().encode("archive");
         },
-        async run(input) {
+        async checkoutAndInstall(input) {
           observedSource = input.source;
+          return {
+            status: "succeeded",
+            sandboxName: input.sandboxName,
+            workspaceDir: "/workspace/source",
+            durationMs: 1,
+          };
+        },
+        async build() {
+          return { status: "succeeded", logs: { stdout: "", stderr: "" }, durationMs: 1 };
+        },
+        async publishArtifact(input) {
           return {
             status: "succeeded",
             manifestHash: "artifacts-binding-token-manifest",
             outputDirectory: input.outputDirectory,
-            outputFiles: ["server/index.js", "client/.assetsignore"],
-            previewUrl: undefined,
+            outputFiles: ["index.html"],
             logs: { stdout: "", stderr: "" },
             durationMs: 1,
           };
+        },
+        async run() {
+          throw new Error("orchestration uses hybrid methods");
         },
       };
       const env = {
@@ -2369,14 +2678,15 @@ describe("control-plane build failure elevation", () => {
           async get(repositoryName: string) {
             expect(repositoryName).toBe(sourceRepository.repositoryName);
             return {
-              async info() {
-                return { remote: "https://artifacts.example/gda/demo.git" };
-              },
+              remote: "https://artifacts.example/gda/demo.git",
+              defaultBranch: "main",
               async createToken(scope: string, ttlSeconds: number) {
                 expect(scope).toBe("read");
                 expect(ttlSeconds).toBe(900);
                 return {
+                  id: "binding-read-token-id",
                   plaintext: "binding-read-token",
+                  scope: "read" as const,
                   expiresAt: "2026-06-12T19:15:00.000Z",
                 };
               },
@@ -2385,12 +2695,13 @@ describe("control-plane build failure elevation", () => {
         },
       };
 
+      const artifactsManager = resolveArtifactsManager(env.ARTIFACTS);
       const buildResult = await executeBuild({
         repository,
         buildSession,
         runner,
         artifactStore,
-        env,
+        ...(artifactsManager !== undefined ? { artifactsManager } : {}),
         payload,
       });
 

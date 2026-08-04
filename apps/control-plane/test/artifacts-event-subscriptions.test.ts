@@ -1,39 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  createEventSubscriptionsManager,
   createArtifactsRepoPushSubscriptionName,
-  ensureArtifactsRepoPushSubscription,
-} from "../src/apps/artifacts-event-subscriptions.js";
+} from "../src/platforms/artifacts/event-subscriptions-manager.js";
 
 // Tests the account API shim without touching Cloudflare. The real Worker uses
 // this after repo preparation so Git pushes can arrive through the queue.
 
 describe("ensureArtifactsRepoPushSubscription", () => {
-  it("does nothing when the control-plane account token is not configured", async () => {
-    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    const fetcher = vi.fn(async () => jsonResponse({ success: true })) as unknown as typeof fetch;
-
-    await ensureArtifactsRepoPushSubscription({
-      env: {},
-      namespace: "gda",
-      repositoryName: "quiet-river-12345678",
-      fetcher,
-    });
-
-    expect(fetcher).not.toHaveBeenCalled();
-    // Logger emits a single JSON string; parse it to verify the message and fields.
-    const warnArg = warnSpy.mock.calls[0]?.[0] as string;
-    const warnEntry = JSON.parse(warnArg);
-    expect(warnEntry.message).toBe(
-      "artifacts push subscription skipped: account API credentials unavailable",
-    );
-    expect(warnEntry).toMatchObject({
-      namespace: "gda",
-      repositoryName: "quiet-river-12345678",
-    });
-    warnSpy.mockRestore();
-  });
-
   it("creates the repo-level Artifacts push subscription for the prepared repo", async () => {
     const requests: Array<{ url: string; init: RequestInit | undefined }> = [];
     const fetcher = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
@@ -53,16 +28,15 @@ describe("ensureArtifactsRepoPushSubscription", () => {
       return jsonResponse({ success: true, result: { id: "subscription-123" } });
     }) as unknown as typeof fetch;
 
-    await ensureArtifactsRepoPushSubscription({
-      env: {
-        CONTROL_PLANE_ACCOUNT_ID: "account-123",
-        CONTROL_PLANE_API_TOKEN: "token-123",
-        ARTIFACTS_PUSH_QUEUE_NAME: "custom-artifacts-push-events",
-      },
+    const manager = createEventSubscriptionsManager({
+      accountId: "account-123",
+      apiToken: "token-123",
+      fetcher,
+    });
+    await manager.ensureArtifactsRepoPushSubscription({
       namespace: "gda",
       repositoryName: "quiet-river-12345678",
       queueName: "gda-artifacts-push-events",
-      fetcher,
     });
 
     expect(requests).toHaveLength(3);
@@ -94,15 +68,15 @@ describe("ensureArtifactsRepoPushSubscription", () => {
       });
     }) as unknown as typeof fetch;
 
-    await ensureArtifactsRepoPushSubscription({
-      env: {
-        CONTROL_PLANE_ACCOUNT_ID: "account-123",
-        CONTROL_PLANE_API_TOKEN: "token-123",
-        ARTIFACTS_PUSH_QUEUE_NAME: "custom-artifacts-push-events",
-      },
+    const manager = createEventSubscriptionsManager({
+      accountId: "account-123",
+      apiToken: "token-123",
+      fetcher,
+    });
+    await manager.ensureArtifactsRepoPushSubscription({
       namespace: "gda",
       repositoryName: "quiet-river-12345678",
-      fetcher,
+      queueName: "custom-artifacts-push-events",
     });
 
     expect(fetcher).toHaveBeenCalledTimes(3);
@@ -121,24 +95,59 @@ describe("ensureArtifactsRepoPushSubscription", () => {
         });
       }
 
-      return jsonResponse({ success: true, result: [{ name: subscriptionName }] });
+      return jsonResponse({
+        success: true,
+        result: [pushSubscription(subscriptionName)],
+      });
     }) as unknown as typeof fetch;
 
-    await ensureArtifactsRepoPushSubscription({
-      env: {
-        CONTROL_PLANE_ACCOUNT_ID: "account-123",
-        CONTROL_PLANE_API_TOKEN: "token-123",
-      },
+    const manager = createEventSubscriptionsManager({
+      accountId: "account-123",
+      apiToken: "token-123",
+      fetcher,
+    });
+    await manager.ensureArtifactsRepoPushSubscription({
       namespace: "gda",
       repositoryName: "quiet-river-12345678",
-      fetcher,
+      queueName: "gda-artifacts-push-events",
     });
 
     expect(fetcher).toHaveBeenCalledTimes(2);
   });
 
-  it("logs and throws when the configured queue cannot be found", async () => {
-    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  it("rejects a disabled same-name subscription as conflicting wiring", async () => {
+    const subscriptionName = createArtifactsRepoPushSubscriptionName("quiet-river-12345678");
+    let requestCount = 0;
+    const fetcher = vi.fn(async () => {
+      requestCount += 1;
+
+      if (requestCount === 1) {
+        return jsonResponse({
+          success: true,
+          result: [{ queue_id: "queue-123", queue_name: "gda-artifacts-push-events" }],
+        });
+      }
+
+      return jsonResponse({
+        success: true,
+        result: [{ ...pushSubscription(subscriptionName), enabled: false }],
+      });
+    }) as unknown as typeof fetch;
+
+    await expect(
+      createEventSubscriptionsManager({
+        accountId: "account-123",
+        apiToken: "token-123",
+        fetcher,
+      }).ensureArtifactsRepoPushSubscription({
+        namespace: "gda",
+        repositoryName: "quiet-river-12345678",
+        queueName: "gda-artifacts-push-events",
+      }),
+    ).rejects.toThrow("exists with conflicting wiring");
+  });
+
+  it("throws when the configured queue cannot be found", async () => {
     const fetcher = vi.fn(async () => {
       return jsonResponse({
         success: true,
@@ -147,33 +156,20 @@ describe("ensureArtifactsRepoPushSubscription", () => {
     }) as unknown as typeof fetch;
 
     await expect(
-      ensureArtifactsRepoPushSubscription({
-        env: {
-          CONTROL_PLANE_ACCOUNT_ID: "account-123",
-          CONTROL_PLANE_API_TOKEN: "token-123",
-          ARTIFACTS_PUSH_QUEUE_NAME: "missing-queue",
-        },
+      createEventSubscriptionsManager({
+        accountId: "account-123",
+        apiToken: "token-123",
+        fetcher,
+      }).ensureArtifactsRepoPushSubscription({
         namespace: "gda",
         repositoryName: "quiet-river-12345678",
-        fetcher,
+        queueName: "missing-queue",
       }),
     ).rejects.toThrow("Cloudflare Queue not found: missing-queue");
 
-    // Logger emits a single JSON string; find the "queue not found" entry.
-    const errorEntry = errorSpy.mock.calls
-      .map((call) => JSON.parse(call[0] as string))
-      .find((entry) => entry.message === "artifacts push subscription: queue not found");
-    expect(errorEntry).toMatchObject({
-      namespace: "gda",
-      repositoryName: "quiet-river-12345678",
-      queueName: "missing-queue",
-      availableQueueNames: ["other-queue"],
-    });
-    errorSpy.mockRestore();
   });
 
-  it("logs and throws when subscription creation fails", async () => {
-    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  it("throws when subscription creation fails", async () => {
     let requestCount = 0;
     const fetcher = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) => {
       requestCount += 1;
@@ -185,6 +181,10 @@ describe("ensureArtifactsRepoPushSubscription", () => {
         });
       }
 
+      if (requestCount === 2) {
+        return jsonResponse({ success: true, result: [] });
+      }
+
       return jsonResponse({
         success: false,
         errors: [{ code: 1000, message: "Invalid repository source" }],
@@ -192,31 +192,59 @@ describe("ensureArtifactsRepoPushSubscription", () => {
     }) as unknown as typeof fetch;
 
     await expect(
-      ensureArtifactsRepoPushSubscription({
-        env: {
-          CONTROL_PLANE_ACCOUNT_ID: "account-123",
-          CONTROL_PLANE_API_TOKEN: "token-123",
-        },
+      createEventSubscriptionsManager({
+        accountId: "account-123",
+        apiToken: "token-123",
+        fetcher,
+      }).ensureArtifactsRepoPushSubscription({
         namespace: "gda",
         repositoryName: "quiet-river-12345678",
-        fetcher,
+        queueName: "gda-artifacts-push-events",
       }),
     ).rejects.toThrow("Artifacts push subscription create failed for quiet-river-12345678");
 
-    // Logger emits a single JSON string; find the "create failed" entry.
-    const errorEntry = errorSpy.mock.calls
-      .map((call) => JSON.parse(call[0] as string))
-      .find((entry) => entry.message === "artifacts push subscription: create failed");
-    expect(errorEntry).toMatchObject({
-      namespace: "gda",
-      repositoryName: "quiet-river-12345678",
-      status: 400,
-      responseBody: expect.objectContaining({
-        success: false,
-        errors: [{ code: 1000, message: "Invalid repository source" }],
-      }),
+  });
+
+  it("deletes no subscription when the deterministic name is absent", async () => {
+    const fetcher = vi.fn(async () => jsonResponse({ success: true, result: [] })) as unknown as typeof fetch;
+    const manager = createEventSubscriptionsManager({
+      accountId: "account-123",
+      apiToken: "token-123",
+      fetcher,
     });
-    errorSpy.mockRestore();
+
+    await manager.deleteArtifactsRepoPushSubscription({ repositoryName: "quiet-river-12345678" });
+
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(fetcher).toHaveBeenCalledWith(
+      "https://api.cloudflare.com/client/v4/accounts/account-123/event_subscriptions/subscriptions",
+      expect.any(Object),
+    );
+  });
+
+  it("deletes a named subscription by id and treats a concurrent 404 as success", async () => {
+    const fetcher = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      if (init?.method === "DELETE") {
+        return jsonResponse({ success: false, errors: [{ message: "not found" }] }, 404);
+      }
+
+      return jsonResponse({
+        success: true,
+        result: [{ id: "subscription-123", name: createArtifactsRepoPushSubscriptionName("quiet-river-12345678") }],
+      });
+    }) as unknown as typeof fetch;
+    const manager = createEventSubscriptionsManager({
+      accountId: "account-123",
+      apiToken: "token-123",
+      fetcher,
+    });
+
+    await manager.deleteArtifactsRepoPushSubscription({ repositoryName: "quiet-river-12345678" });
+
+    expect(fetcher).toHaveBeenLastCalledWith(
+      "https://api.cloudflare.com/client/v4/accounts/account-123/event_subscriptions/subscriptions/subscription-123",
+      expect.objectContaining({ method: "DELETE" }),
+    );
   });
 });
 
@@ -225,4 +253,18 @@ function jsonResponse(body: unknown, status = 200): Response {
     status,
     headers: { "content-type": "application/json" },
   });
+}
+
+function pushSubscription(name: string): Record<string, unknown> {
+  return {
+    name,
+    enabled: true,
+    destination: { type: "queues.queue", queue_id: "queue-123" },
+    source: {
+      type: "artifacts.repo",
+      namespace: "gda",
+      repo_name: "quiet-river-12345678",
+    },
+    events: ["pushed"],
+  };
 }

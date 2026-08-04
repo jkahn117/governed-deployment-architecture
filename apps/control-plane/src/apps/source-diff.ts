@@ -6,12 +6,11 @@ import {
   gitCommitShaSchema,
 } from "@gda/contracts";
 import {
-  asArtifactsContentRepo,
   decodeArtifactsBlob,
   type ArtifactsContentRepo,
   type ArtifactsTreeEntry,
-} from "../artifacts/artifacts-content.js";
-import { getArtifactsGetBinding } from "../artifacts/artifacts-gateway.js";
+} from "../platforms/artifacts/artifacts-content.js";
+import type { Services } from "../compose.js";
 import type { CallerContext } from "../identity.js";
 import {
   type JsonResult,
@@ -19,18 +18,17 @@ import {
   notFound,
   serverError,
   serviceUnavailable,
-} from "../http/json.js";
-import type { ControlPlaneRepository } from "../persistence/repository.js";
-import { logger } from "../util/logger.js";
+} from "../api/json.js";
+import type { ControlPlaneRepository } from "../platforms/repository/repository.js";
+import { logger } from "../lib.js";
 
 /**
  * Diff tab: compare source trees of two retained AppVersions via Artifacts
  * binding content reads (readCommit / readTree / readBlob). No Sandbox, no git
  * clone, no REST/account-token fallback — binding-only.
  *
- * Generated wrangler types omit these methods; the live RPC stub implements them
- * (see artifacts-content.ts). We cast through asArtifactsContentRepo and call
- * methods directly.
+ * ArtifactsManager contains the temporary typed bridge for content methods that
+ * Wrangler does not yet include in its generated ArtifactsRepo contract.
  */
 
 const log = logger.withComponent("source-diff");
@@ -45,9 +43,9 @@ export async function diffAppSource(input: {
   repository: ControlPlaneRepository;
   caller: CallerContext;
   request: DiffAppSourceRequest;
-  env: unknown;
+  services: Services;
 }): Promise<JsonResult> {
-  const { repository, caller, request, env } = input;
+  const { repository, caller, request, services } = input;
   const appRecord = await repository.getApp(request.appId);
 
   if (appRecord === undefined || appRecord.tenantId !== caller.tenantId) {
@@ -103,16 +101,15 @@ export async function diffAppSource(input: {
     };
   }
 
-  const artifacts = getArtifactsGetBinding(env);
+  const artifacts = services.artifactsManager;
   if (artifacts === undefined) {
     return serviceUnavailable("ARTIFACTS binding was not available");
   }
 
-  const repositoryName = appRecord.sourceRepository.repositoryName;
+  const repositoryName = appRecord.sourceRepository.repositoryName ?? appRecord.slug;
 
   try {
-    const repoHandle = await artifacts.get(repositoryName);
-    const contentRepo = asArtifactsContentRepo(repoHandle);
+    const contentRepo = await artifacts.getRepositoryContent(repositoryName);
     const { filesChanged, files } = await diffSourceViaArtifacts({
       contentRepo,
       baseCommitSha,

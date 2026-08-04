@@ -33,6 +33,6 @@ terminal build state handling.
 
 ## Does Not Own
 
-- Persistence-backed shared store state; see `../persistence/`.
-- Sandbox runner implementations; see `../build-runner/`.
-- Deploy adapters; see `../deploy/`.
+- Persistence-backed shared store state; see `../platforms/repository/`.
+- Sandbox runner implementations; see `../platforms/build-runner/`.
+- Deploy adapters; see `../platforms/deploy/`.

@@ -3,17 +3,21 @@ import {
   createPromotionCompletedEvent,
   createSuccessfulBuildUpdate,
 } from "@gda/build-lifecycle";
-import type { App, AppVersion, Deployment } from "@gda/contracts";
+import type {
+  App,
+  AppVersion,
+  BuildAttempt,
+  BuildSession,
+  Deployment,
+} from "@gda/contracts";
 import { evaluateBuildPromotionPolicy, prototypeDeploymentTarget } from "@gda/policy";
 import { deploymentQuotaWindowHours, prototypeQuotaLimits } from "../config.js";
 import { findTemplateFacts } from "../apps/app-access.js";
-import { findCapabilityGrant } from "../util/capability-grants.js";
-import { createId } from "../util/ids.js";
-import { withPolicyGate } from "../orchestrator/policy-gate.js";
-import { createStubMigrationApplier } from "../orchestrator/apply-migrations.js";
-import { createStubDatabaseProvisioner } from "../orchestrator/provisioners/d1.js";
-import { createStubAiCapabilityProvisioner } from "../orchestrator/provisioners/ai-gateway.js";
-import { createBuildEventWriter } from "./build-event-writer.js";
+import { createId } from "../lib.js";
+import { withPolicyGate } from "../policy.js";
+import { createStubAppCapabilities } from "../platforms/app-capabilities.js";
+import type { ControlPlaneRepository } from "../platforms/repository/repository.js";
+import { persistBuildAttemptTransition } from "./build-attempt-transition.js";
 import { recordFailedBuildState } from "./terminal-failure.js";
 import type { ExecutePromotionInput } from "./types.js";
 
@@ -24,11 +28,28 @@ import type { ExecutePromotionInput } from "./types.js";
 export async function executePromotion(
   input: ExecutePromotionInput,
 ): Promise<CanonicalBuildWorkflowResult> {
-  const { repository, buildSession: sessionObject, runner, deployer, payload, buildResult } =
+  const { repository, buildSession: sessionObject, runner, deployerForTarget, payload, buildResult } =
     input;
   const now = payload.now;
 
-  const appRecord = await repository.getApp(payload.appId);
+  let buildAttempt = await repository.getBuildAttempt(payload.buildAttemptId);
+  const buildSession = await repository.getBuildSession(payload.buildSessionId);
+
+  if (buildAttempt === undefined || buildSession === undefined) {
+    throw new Error(`promotion build records were not found: ${payload.buildAttemptId}`);
+  }
+
+  if (buildAttempt.promotion?.lastCompletedStage === "terminal-completed") {
+    return replayTerminalPromotion({
+      repository,
+      sessionObject,
+      buildAttempt,
+      buildSession,
+      now,
+    });
+  }
+
+  let appRecord = await repository.getApp(payload.appId);
 
   if (appRecord === undefined) {
     throw new Error(`promotion app was not found: ${payload.appId}`);
@@ -44,243 +65,477 @@ export async function executePromotion(
 
   const { template, templateVersion } = templateFacts;
 
-  let buildAttempt = await repository.getBuildAttempt(payload.buildAttemptId);
-  let buildSession = await repository.getBuildSession(payload.buildSessionId);
-
-  if (buildAttempt === undefined || buildSession === undefined) {
-    throw new Error(`promotion build records were not found: ${payload.buildAttemptId}`);
+  if (buildAttempt.promotion === undefined) {
+    // Allocate every promotion identity before governed work. A lost save
+    // response is recovered by re-reading this Build Attempt on the next retry.
+    buildAttempt = {
+      ...buildAttempt,
+      promotion: {
+        policyDecisionId: createId("policy"),
+        appVersionId: createId("version"),
+        deploymentId: createId("deployment"),
+        lastCompletedStage: "identities-allocated",
+      },
+    };
+    await repository.saveBuildAttempt(buildAttempt);
   }
 
-  const eventWriter = await createBuildEventWriter({
-    repository,
-    sessionObject,
-    buildAttemptId: payload.buildAttemptId,
-  });
+  const promotion = buildAttempt.promotion;
 
-  const succeeded = createSuccessfulBuildUpdate({ buildAttempt, buildSession, now });
+  if (promotion === undefined) {
+    throw new Error(`promotion identities were not persisted: ${buildAttempt.id}`);
+  }
 
-  const buildPromotionPolicyDecision = evaluateBuildPromotionPolicy({
-    context: {
-      decisionId: createId("policy"),
-      tenantId: appRecord.tenantId,
-      actorId: payload.actorId,
-      operation: "simulateSourcePush.buildPromotion",
-      appId: appRecord.id,
-      createdAt: now,
-    },
-    app: appRecord,
-    template,
-    templateVersion,
-    buildAttempt: succeeded.buildAttempt,
-    artifactIdentity: buildResult.artifactIdentity,
-    buildCommand: templateVersion.buildCommand,
-    outputDirectory: templateVersion.outputDirectory,
-    target: prototypeDeploymentTarget,
-    quotaLimits: prototypeQuotaLimits,
-    quotaUsage: {
-      builtArtifactSizeBytes: 1024,
-      canonicalBuildDurationSeconds: 1,
-      retainedAppVersionCountForApp: await repository.countAppVersionsForApp(appRecord.id),
-      // Rolling window: count only deployments within the last N hours so the
-      // deployment quota recovers over time instead of acting as a lifetime cap.
-      retainedDeploymentCountForApp: await repository.countDeploymentsForApp(
-        appRecord.id,
-        new Date(Date.parse(now) - deploymentQuotaWindowHours * 60 * 60 * 1000).toISOString(),
-      ),
-      retainedAuditEventCountForApp: await repository.countPolicyDecisionsForApp(appRecord.id),
-    },
-  });
+  let buildPromotionPolicyDecision = await repository.getPolicyDecision(
+    promotion.policyDecisionId,
+  );
 
-  // Share the audit-first gate with the HTTP policy gates: it persists the
-  // decision before we branch. Unlike those, a deny here is NOT a 403 — this runs
-  // inside the Workflow, so we record a failed build state instead.
-  const promotionGate = await withPolicyGate({
-    repository,
-    decision: buildPromotionPolicyDecision,
-  });
+  if (!hasCompletedPromotionStage(buildAttempt, "policy-recorded")) {
+    if (buildPromotionPolicyDecision === undefined) {
+      const succeeded = createSuccessfulBuildUpdate({ buildAttempt, buildSession, now });
+      buildPromotionPolicyDecision = evaluateBuildPromotionPolicy({
+        context: {
+          decisionId: promotion.policyDecisionId,
+          tenantId: appRecord.tenantId,
+          actorId: payload.actorId,
+          operation: "simulateSourcePush.buildPromotion",
+          appId: appRecord.id,
+          createdAt: now,
+        },
+        app: appRecord,
+        template,
+        templateVersion,
+        buildAttempt: succeeded.buildAttempt,
+        artifactIdentity: buildResult.artifactIdentity,
+        buildCommand: templateVersion.buildCommand,
+        outputDirectory: templateVersion.outputDirectory,
+        target: prototypeDeploymentTarget,
+        quotaLimits: prototypeQuotaLimits,
+        quotaUsage: {
+          builtArtifactSizeBytes: 1024,
+          canonicalBuildDurationSeconds: 1,
+          retainedAppVersionCountForApp: await repository.countAppVersionsForApp(appRecord.id),
+          // Rolling window counts let deployment quota recover instead of becoming lifetime-only.
+          retainedDeploymentCountForApp: await repository.countDeploymentsForApp(
+            appRecord.id,
+            new Date(Date.parse(now) - deploymentQuotaWindowHours * 60 * 60 * 1000).toISOString(),
+          ),
+          retainedAuditEventCountForApp: await repository.countPolicyDecisionsForApp(appRecord.id),
+        },
+      });
+      // PROTECTED POLICY BOUNDARY: this audit fact is durable before any
+      // AppVersion, capability, migration, or deployment side effect begins.
+      await withPolicyGate({ repository, decision: buildPromotionPolicyDecision });
+    }
 
-  if (!promotionGate.allowed) {
+    buildAttempt = await completePromotionStage(repository, buildAttempt, "policy-recorded");
+  } else if (buildPromotionPolicyDecision === undefined) {
+    throw new Error(`promotion policy checkpoint is missing: ${promotion.policyDecisionId}`);
+  }
+
+  if (buildPromotionPolicyDecision === undefined) {
+    throw new Error(`promotion policy decision was not recovered: ${buildAttempt.id}`);
+  }
+
+  if (buildPromotionPolicyDecision.decision === "deny") {
     await cleanupBuildSandbox(runner, buildAttempt);
-    return recordFailedBuildState({
+    return finishPromotionFailure({
       repository,
       sessionObject,
       buildAttempt,
       buildSession,
       now,
-      failureMessage: `policy denied build promotion: ${
-        buildPromotionPolicyDecision.reasons.join(", ")
-      }`,
+      failureMessage: `policy denied build promotion: ${buildPromotionPolicyDecision.reasons.join(", ")}`,
     });
   }
 
-  const appVersion: AppVersion = {
-    id: createId("version"),
-    appId: appRecord.id,
-    tenantId: appRecord.tenantId,
-    templateId: template.id,
-    templateVersionId: templateVersion.id,
-    buildAttemptId: buildAttempt.id,
-    sourceIdentity: payload.sourceIdentity,
-    artifactIdentity: buildResult.artifactIdentity,
-    createdAt: now,
-  };
-  await repository.saveAppVersion(appVersion);
-  const deploymentId = createId("deployment");
+  let appVersion = await repository.getAppVersion(promotion.appVersionId);
+
+  if (!hasCompletedPromotionStage(buildAttempt, "app-version-created")) {
+    if (appVersion === undefined) {
+      appVersion = {
+        id: promotion.appVersionId,
+        appId: appRecord.id,
+        tenantId: appRecord.tenantId,
+        templateId: template.id,
+        templateVersionId: templateVersion.id,
+        buildAttemptId: buildAttempt.id,
+        sourceIdentity: payload.sourceIdentity,
+        artifactIdentity: buildResult.artifactIdentity,
+        createdAt: now,
+      };
+      await repository.saveAppVersion(appVersion);
+    }
+
+    buildAttempt = await completePromotionStage(repository, buildAttempt, "app-version-created");
+  } else if (appVersion === undefined) {
+    throw new Error(`promotion App Version checkpoint is missing: ${promotion.appVersionId}`);
+  }
+
+  if (appVersion === undefined) {
+    throw new Error(`promotion App Version was not recovered: ${buildAttempt.id}`);
+  }
+
+  // Archival can race with approval; re-read before any capability side effect.
+  appRecord = await requireActivePromotionApp({
+    repository,
+    appId: payload.appId,
+  });
+
+  const priorDeployment = await repository.getDeployment(promotion.deploymentId);
+
+  if (priorDeployment?.status === "failed") {
+    await cleanupBuildSandbox(runner, buildAttempt);
+    return finishPromotionFailure({
+      repository,
+      sessionObject,
+      buildAttempt,
+      buildSession,
+      now,
+      failureMessage: deploymentFailureMessage(priorDeployment),
+    });
+  }
 
   // Provision (and later, migrate/bind) exactly the capabilities the template
   // version declares (ADR-0005) — not "every worker-app gets D1", which was the
   // pre-ADR-0005 hardcoded rule. `capabilityGrants` accumulates across the loop
   // below so the eventual deploy call carries every grant, old and new.
   let capabilityGrants = appRecord.capabilityGrants;
-  let d1Grant = findCapabilityGrant(appRecord, "d1");
-  let aiGrant = findCapabilityGrant(appRecord, "ai");
+  const appCapabilities = input.appCapabilities ?? createStubAppCapabilities();
+  const declaredCapabilityKinds = [...new Set(templateVersion.capabilities)];
 
-  if (templateVersion.capabilities.includes("d1") && d1Grant === undefined) {
-    const databaseProvisioner = input.databaseProvisioner ?? createStubDatabaseProvisioner();
-    const provisioned = await databaseProvisioner.provision({
-      appId: appRecord.id,
-      tenantId: appRecord.tenantId,
-      appSlug: appRecord.slug,
-    });
-    d1Grant = {
-      capability: "d1",
-      resourceRef: provisioned.databaseId,
-      status: "enabled",
-      grantedAt: now,
-    };
-    capabilityGrants = [...capabilityGrants, d1Grant];
-    await repository.saveApp({ ...appRecord, capabilityGrants, updatedAt: now });
+  if (!hasCompletedPromotionStage(buildAttempt, "capabilities-prepared")) {
+    for (const capabilityKind of declaredCapabilityKinds) {
+      const existingGrant = capabilityGrants.find(
+        (grant) => grant.capability === capabilityKind,
+      );
+
+      if (existingGrant === undefined) {
+        const grant = await appCapabilities[capabilityKind].provision({
+          app: appRecord,
+          grantedAt: now,
+        });
+        capabilityGrants = [...capabilityGrants, grant];
+        appRecord = { ...appRecord, capabilityGrants, updatedAt: now };
+        if (!await repository.saveAppIfActive(appRecord)) {
+          throw new Error(`promotion app is archived: ${appRecord.id}`);
+        }
+      }
+    }
+
+    buildAttempt = await completePromotionStage(repository, buildAttempt, "capabilities-prepared");
+  } else if (declaredCapabilityKinds.some(
+    (kind) => !capabilityGrants.some((grant) => grant.capability === kind),
+  )) {
+    throw new Error(`promotion capability checkpoint is incomplete: ${buildAttempt.id}`);
   }
 
-  if (templateVersion.capabilities.includes("ai") && aiGrant === undefined) {
-    const aiCapabilityProvisioner = input.aiCapabilityProvisioner
-      ?? createStubAiCapabilityProvisioner();
-    const provisioned = await aiCapabilityProvisioner.provision({
-      appId: appRecord.id,
-      tenantId: appRecord.tenantId,
-    });
-    aiGrant = {
-      capability: "ai",
-      resourceRef: provisioned.resourceRef,
-      status: "enabled",
-      grantedAt: now,
-    };
-    capabilityGrants = [...capabilityGrants, aiGrant];
-    await repository.saveApp({ ...appRecord, capabilityGrants, updatedAt: now });
+  // Follow-up work runs only after every declared capability has a durable grant.
+  // D1 uses this hook for migrations; capabilities without follow-up are skipped.
+  if (!hasCompletedPromotionStage(buildAttempt, "migrations-applied")) {
+    for (const capabilityKind of declaredCapabilityKinds) {
+      const capability = appCapabilities[capabilityKind];
+      const grant = capabilityGrants.find((candidate) => candidate.capability === capabilityKind);
+
+      if (grant === undefined || capability.followUp === undefined) {
+        continue;
+      }
+
+      try {
+        await capability.followUp({
+          appId: appRecord.id,
+          grant,
+          artifactIdentity: buildResult.artifactIdentity,
+        });
+      } catch (error: unknown) {
+        const failureReason = `${capability.followUpFailureMessage ?? "capability follow-up failed"}: ${
+          error instanceof Error ? error.message : "unknown migration error"
+        }`;
+        await repository.saveDeployment(buildFailedDeployment({
+          deploymentId: promotion.deploymentId,
+          appRecord,
+          appVersion,
+          actorId: payload.actorId,
+          policyDecisionId: buildPromotionPolicyDecision.id,
+          failureReason,
+          durationMs: 0,
+          createdAt: now,
+          completedAt: new Date().toISOString(),
+        }));
+        await cleanupBuildSandbox(runner, buildAttempt);
+        return finishPromotionFailure({
+          repository,
+          sessionObject,
+          buildAttempt,
+          buildSession,
+          now,
+          failureMessage: failureReason,
+        });
+      }
+    }
+
+    buildAttempt = await completePromotionStage(repository, buildAttempt, "migrations-applied");
   }
 
-  if (templateVersion.capabilities.includes("d1") && d1Grant !== undefined) {
-    const migrationApplier = input.migrationApplier ?? createStubMigrationApplier();
+  let deployment = priorDeployment;
 
-    try {
-      await migrationApplier.apply({
-        databaseId: d1Grant.resourceRef,
-        artifactIdentity: buildResult.artifactIdentity,
+  if (!hasCompletedPromotionStage(buildAttempt, "deployment-recorded")) {
+    if (deployment === undefined) {
+      // Re-read after capability follow-up so an archival cannot reach deployment.
+      appRecord = await requireActivePromotionApp({
+        repository,
+        appId: payload.appId,
       });
-    } catch (error: unknown) {
-      const failureReason = `database migration failed: ${
-        error instanceof Error ? error.message : "unknown migration error"
-      }`;
-      const failedDeployment = buildFailedDeployment({
-        deploymentId,
-        appRecord,
-        appVersion,
+      capabilityGrants = appRecord.capabilityGrants;
+      // Select the publish adapter from the template's declared deploy target:
+      // static-apps publish assets only, worker-apps publish a module Worker
+      // plus its D1 binding. Resolved here (not at compose) because the target
+      // is app data, and lazily so replayed promotions skip the adapter import.
+      const deployer = await deployerForTarget(templateVersion.artifactContract.deployTarget);
+      const deployResult = await deployer.deploy({
+        deploymentId: promotion.deploymentId,
+        tenantId: appRecord.tenantId,
         actorId: payload.actorId,
-        policyDecisionId: buildPromotionPolicyDecision.id,
-        failureReason,
+        ...(payload.actorUsername !== undefined ? { actorUsername: payload.actorUsername } : {}),
+        ...(payload.diagnostics !== undefined ? { diagnostics: payload.diagnostics } : {}),
+        appId: appRecord.id,
+        appSlug: appRecord.slug,
+        appVersionId: appVersion.id,
+        artifactIdentity: buildResult.artifactIdentity,
+        capabilityGrants,
+      }).catch((error: unknown) => ({
+        status: "failed" as const,
+        message: error instanceof Error ? error.message : "deploy threw an unknown error",
         durationMs: 0,
-        createdAt: now,
-      });
-      await repository.saveDeployment(failedDeployment);
+      }));
+
+      if (deployResult.status === "failed") {
+        deployment = buildFailedDeployment({
+          deploymentId: promotion.deploymentId,
+          appRecord,
+          appVersion,
+          actorId: payload.actorId,
+          policyDecisionId: buildPromotionPolicyDecision.id,
+          failureReason: deployResult.message,
+          durationMs: deployResult.durationMs,
+          createdAt: now,
+          completedAt: new Date().toISOString(),
+        });
+      } else {
+        deployment = {
+          id: promotion.deploymentId,
+          appId: appRecord.id,
+          tenantId: appRecord.tenantId,
+          appVersionId: appVersion.id,
+          actorId: payload.actorId,
+          status: "active",
+          target: prototypeDeploymentTarget,
+          policyDecisionId: buildPromotionPolicyDecision.id,
+          url: deployResult.url,
+          durationMs: deployResult.durationMs,
+          // Persist sanitized platform config for the dashboard when the adapter supplies it.
+          ...(deployResult.wfpDeployedConfig !== undefined
+            ? { wfpDeployedConfig: deployResult.wfpDeployedConfig }
+            : {}),
+          createdAt: now,
+          // Real wall-clock completion, not `payload.now`. `now` is stamped once
+          // at the start of the promotion step and reused for every write in it;
+          // reusing it here made Started === Completed and Duration always 0.
+          // This write happens exactly once (guarded by the
+          // "deployment-recorded" stage checkpoint), so a fresh clock read stays
+          // replay-safe.
+          completedAt: new Date().toISOString(),
+        };
+      }
+      await repository.saveDeployment(deployment);
+    }
+
+    if (deployment.status === "failed") {
       await cleanupBuildSandbox(runner, buildAttempt);
-      return recordFailedBuildState({
+      return finishPromotionFailure({
         repository,
         sessionObject,
         buildAttempt,
         buildSession,
         now,
-        failureMessage: failureReason,
+        failureMessage: deploymentFailureMessage(deployment),
       });
     }
+
+    buildAttempt = await completePromotionStage(repository, buildAttempt, "deployment-recorded");
+  } else if (deployment === undefined || deployment.status !== "active") {
+    throw new Error(`promotion Deployment checkpoint is missing: ${promotion.deploymentId}`);
   }
 
-  const deployResult = await deployer.deploy({
-    deploymentId,
-    tenantId: appRecord.tenantId,
-    actorId: payload.actorId,
-    ...(payload.actorUsername !== undefined ? { actorUsername: payload.actorUsername } : {}),
-    ...(payload.diagnostics !== undefined ? { diagnostics: payload.diagnostics } : {}),
-    appId: appRecord.id,
-    appSlug: appRecord.slug,
-    appVersionId: appVersion.id,
-    artifactIdentity: buildResult.artifactIdentity,
-    capabilityGrants,
-  }).catch((error: unknown) => ({
-    status: "failed" as const,
-    message: error instanceof Error ? error.message : "deploy threw an unknown error",
-    durationMs: 0,
-  }));
-
-  if (deployResult.status === "failed") {
-    const failedDeployment = buildFailedDeployment({
-      deploymentId,
-      appRecord,
-      appVersion,
-      actorId: payload.actorId,
-      policyDecisionId: buildPromotionPolicyDecision.id,
-      failureReason: deployResult.message,
-      durationMs: deployResult.durationMs,
-      createdAt: now,
-    });
-    await repository.saveDeployment(failedDeployment);
-    await cleanupBuildSandbox(runner, buildAttempt);
-    return recordFailedBuildState({
-      repository,
-      sessionObject,
-      buildAttempt,
-      buildSession,
-      now,
-      failureMessage: `deploy failed: ${deployResult.message}`,
-    });
-  }
-
-  const deployment: Deployment = {
-    id: deploymentId,
-    appId: appRecord.id,
-    tenantId: appRecord.tenantId,
-    appVersionId: appVersion.id,
-    actorId: payload.actorId,
-    status: "active",
-    target: prototypeDeploymentTarget,
-    policyDecisionId: buildPromotionPolicyDecision.id,
-    url: deployResult.url,
-    durationMs: deployResult.durationMs,
-    createdAt: now,
-    completedAt: now,
-  };
-  await repository.saveDeployment(deployment);
   // Route cache invalidation is best-effort after the active deployment exists;
   // the one-hour TTL is the prototype safety net if purge enqueueing fails.
   await input.appRouteCacheInvalidator?.purgeAppRoute(appRecord.slug).catch(() => undefined);
-
-  buildAttempt = { ...succeeded.buildAttempt, appVersionId: appVersion.id };
-  buildSession = succeeded.buildSession;
-  await repository.saveBuildAttempt(buildAttempt);
-  await repository.saveBuildSession(buildSession);
-  await sessionObject.setBuildAttempt(buildAttempt);
-  await sessionObject.setSession(buildSession);
-
-  const promotionEvent = createPromotionCompletedEvent({
-    id: createId("build_event"),
-    buildAttemptId: buildAttempt.id,
-    sequence: eventWriter.nextSequence(),
+  await cleanupBuildSandbox(runner, buildAttempt);
+  const succeeded = createSuccessfulBuildUpdate({
+    buildAttempt: withTerminalPromotionStage(buildAttempt),
+    buildSession,
+    now,
+    appVersionId: appVersion.id,
+  });
+  await persistPromotedTransition({
+    repository,
+    sessionObject,
+    buildAttempt: succeeded.buildAttempt,
+    buildSession: succeeded.buildSession,
     now,
   });
-  await eventWriter.append(promotionEvent);
 
-  await cleanupBuildSandbox(runner, buildAttempt);
+  return { buildAttemptId: succeeded.buildAttempt.id, status: succeeded.buildAttempt.status };
+}
 
-  return { buildAttemptId: buildAttempt.id, status: buildAttempt.status };
+// Promotion reloads lifecycle state at side-effect boundaries to stop archival races.
+async function requireActivePromotionApp(input: {
+  repository: ControlPlaneRepository;
+  appId: string;
+}): Promise<App> {
+  const appRecord = await input.repository.getApp(input.appId);
+
+  if (appRecord === undefined) {
+    throw new Error(`promotion app was not found: ${input.appId}`);
+  }
+
+  if (appRecord.status !== "active") {
+    throw new Error(`promotion app is archived: ${input.appId}`);
+  }
+
+  return appRecord;
+}
+
+type PromotionStage = NonNullable<BuildAttempt["promotion"]>["lastCompletedStage"];
+
+const promotionStages: PromotionStage[] = [
+  "identities-allocated",
+  "policy-recorded",
+  "app-version-created",
+  "capabilities-prepared",
+  "migrations-applied",
+  "deployment-recorded",
+  "terminal-completed",
+];
+
+/** Advances only the durable promotion cursor; governed work always precedes this write. */
+async function completePromotionStage(
+  repository: ExecutePromotionInput["repository"],
+  buildAttempt: BuildAttempt,
+  stage: PromotionStage,
+): Promise<BuildAttempt> {
+  if (buildAttempt.promotion === undefined) {
+    throw new Error(`promotion identities are missing: ${buildAttempt.id}`);
+  }
+
+  const updatedAttempt: BuildAttempt = {
+    ...buildAttempt,
+    promotion: { ...buildAttempt.promotion, lastCompletedStage: stage },
+  };
+  await repository.saveBuildAttempt(updatedAttempt);
+  return updatedAttempt;
+}
+
+function hasCompletedPromotionStage(buildAttempt: BuildAttempt, stage: PromotionStage): boolean {
+  if (buildAttempt.promotion === undefined) {
+    return false;
+  }
+
+  return promotionStages.indexOf(buildAttempt.promotion.lastCompletedStage)
+    >= promotionStages.indexOf(stage);
+}
+
+function withTerminalPromotionStage(buildAttempt: BuildAttempt): BuildAttempt {
+  if (buildAttempt.promotion === undefined) {
+    throw new Error(`promotion identities are missing: ${buildAttempt.id}`);
+  }
+
+  return {
+    ...buildAttempt,
+    promotion: { ...buildAttempt.promotion, lastCompletedStage: "terminal-completed" },
+  };
+}
+
+async function persistPromotedTransition(input: {
+  repository: ExecutePromotionInput["repository"];
+  sessionObject: ExecutePromotionInput["buildSession"];
+  buildAttempt: BuildAttempt;
+  buildSession: BuildSession;
+  now: string;
+}): Promise<void> {
+  await persistBuildAttemptTransition({
+    repository: input.repository,
+    sessionObject: input.sessionObject,
+    transition: "promoted",
+    buildAttempt: input.buildAttempt,
+    buildSession: input.buildSession,
+    createEvent: ({ id, sequence }) => createPromotionCompletedEvent({
+      id,
+      buildAttemptId: input.buildAttempt.id,
+      sequence,
+      now: input.now,
+    }),
+  });
+}
+
+async function finishPromotionFailure(input: {
+  repository: ExecutePromotionInput["repository"];
+  sessionObject: ExecutePromotionInput["buildSession"];
+  buildAttempt: BuildAttempt;
+  buildSession: BuildSession;
+  now: string;
+  failureMessage: string;
+}): Promise<CanonicalBuildWorkflowResult> {
+  return recordFailedBuildState({
+    repository: input.repository,
+    sessionObject: input.sessionObject,
+    buildAttempt: withTerminalPromotionStage(input.buildAttempt),
+    buildSession: input.buildSession,
+    now: input.now,
+    failureMessage: input.failureMessage,
+  });
+}
+
+/** Repairs a partially persisted terminal transition, then returns its prior outcome. */
+async function replayTerminalPromotion(input: {
+  repository: ExecutePromotionInput["repository"];
+  sessionObject: ExecutePromotionInput["buildSession"];
+  buildAttempt: BuildAttempt;
+  buildSession: BuildSession;
+  now: string;
+}): Promise<CanonicalBuildWorkflowResult> {
+  if (input.buildAttempt.status === "failed") {
+    return recordFailedBuildState({
+      ...input,
+      failureMessage: input.buildAttempt.failureMessage ?? "promotion failed",
+    });
+  }
+
+  if (input.buildAttempt.status !== "succeeded") {
+    throw new Error(`terminal promotion has non-terminal build status: ${input.buildAttempt.id}`);
+  }
+
+  const succeeded = createSuccessfulBuildUpdate({
+    buildAttempt: input.buildAttempt,
+    buildSession: input.buildSession,
+    now: input.now,
+    ...(input.buildAttempt.promotion === undefined
+      ? {}
+      : { appVersionId: input.buildAttempt.promotion.appVersionId }),
+  });
+  await persistPromotedTransition({
+    ...input,
+    buildAttempt: succeeded.buildAttempt,
+    buildSession: succeeded.buildSession,
+  });
+  return { buildAttemptId: succeeded.buildAttempt.id, status: succeeded.buildAttempt.status };
+}
+
+function deploymentFailureMessage(deployment: Deployment): string {
+  const failureReason = deployment.failureReason ?? "deployment failed without a reason";
+  return failureReason.startsWith("database migration failed")
+    ? failureReason
+    : `deploy failed: ${failureReason}`;
 }
 
 /**
@@ -299,6 +554,7 @@ function buildFailedDeployment(params: {
   failureReason: string;
   durationMs: number;
   createdAt: string;
+  completedAt: string;
 }): Deployment {
   return {
     id: params.deploymentId,
@@ -312,6 +568,7 @@ function buildFailedDeployment(params: {
     failureReason: params.failureReason,
     durationMs: params.durationMs,
     createdAt: params.createdAt,
+    completedAt: params.completedAt,
   };
 }
 

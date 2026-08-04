@@ -30,7 +30,7 @@ import type {
 export type QueuedBuildLifecycle = {
   buildAttempt: BuildAttempt;
   buildSession: BuildSession;
-  buildEvents: BuildProgressEvent[];
+  buildEvents: [BuildProgressEvent];
 };
 
 // Facts needed to start a canonical build. Event ids are NOT pre-baked: progress
@@ -143,8 +143,14 @@ export const prototypeCanonicalBuildStages = [
     runningMessage: "Recording built output as a canonical artifact.",
     completedMessage: "Built output recorded as the canonical artifact identity.",
   },
-  // serve-preview: the build runner starts a file server in the sandbox so the
-  // orchestrator can expose a preview URL for human review before promotion.
+  // Build-phase gate (not a runner stage): contract check before serve-preview.
+  // Surfaces a progress event only on failure; pass is silent.
+  {
+    stage: "validate-artifact-contract",
+    runningMessage: "Checking built output against the template artifact contract.",
+    completedMessage: "Built output satisfies the template artifact contract.",
+  },
+  // Preview server in the sandbox for human review before promotion.
   {
     stage: "serve-preview",
     runningMessage: "Starting preview server in the build sandbox.",
@@ -157,14 +163,20 @@ export type PrototypeCanonicalBuildStage = typeof prototypeCanonicalBuildStages[
 // ---- Immutable identity builders ----
 
 // Converts a simulated/real push into the immutable source identity for audit records.
+// The source repository must have a repositoryName (always set after preparation);
+// this throws if it's missing so the gap is visible rather than silently recording undefined.
 export function createSourceIdentity(input: {
   sourceRepository: SourceRepository;
   pushedRef: string;
   commitSha: string;
 }): SourceIdentity {
+  const { repositoryName } = input.sourceRepository;
+  if (repositoryName === undefined) {
+    throw new Error("source repository name is required to create a source identity");
+  }
   return {
     artifactsNamespace: input.sourceRepository.artifactsNamespace,
-    repositoryName: input.sourceRepository.repositoryName,
+    repositoryName,
     ref: input.pushedRef,
     commitSha: input.commitSha,
     deployBranch: input.sourceRepository.deployBranch,
@@ -235,6 +247,24 @@ export function createQueuedBuildLifecycle(input: QueuedBuildLifecycleInput): Qu
     buildSession,
     buildEvents: [acceptedEvent],
   };
+}
+
+// Records the named transition from accepted queue work to active execution.
+export function createBuildRunningEvent(input: {
+  id: string;
+  buildAttemptId: string;
+  sequence: number;
+  now: string;
+}): BuildProgressEvent {
+  return createBuildProgressEvent({
+    id: input.id,
+    buildAttemptId: input.buildAttemptId,
+    sequence: input.sequence,
+    stage: "start-build",
+    status: "running",
+    message: "Canonical build execution started.",
+    now: input.now,
+  });
 }
 
 // Emits user-facing progress (running/completed) for one canonical build stage.

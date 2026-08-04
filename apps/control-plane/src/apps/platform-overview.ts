@@ -6,9 +6,9 @@ import {
   type PlatformUserSummary,
   getPlatformOverviewResponseSchema,
 } from "@gda/contracts";
-import { type JsonResult, serviceUnavailable } from "../http/json.js";
+import { type JsonResult, serviceUnavailable } from "../api/json.js";
 import type { CallerContext } from "../identity.js";
-import type { ControlPlaneRepository } from "../persistence/repository.js";
+import type { ControlPlaneRepository } from "../platforms/repository/repository.js";
 
 /**
  * Platform overview read model for the prototype dashboard.

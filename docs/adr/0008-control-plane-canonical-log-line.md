@@ -2,7 +2,37 @@
 
 ## Status
 
-Proposed.
+Accepted. Implemented: `@workers-powertools/logger` + `@workers-powertools/hono`
+dependencies, the `logger` singleton (in `src/lib.ts`, not the proposed
+`src/util/logger.ts` — that directory no longer exists), `WideEventVariables`
+merged into `ControlPlaneVariables` (`api/auth.ts`), a request-scoped wide event
+emitted per HTTP request, caller identity stamped in the auth middleware
+(`api/auth.ts`), operation id + response status + error try/catch stamped in the
+operation registry (`api/registry.ts`), every application `console.*` call
+migrated to `logger.withComponent(...)`, and a `logger.child(...)` scope for the
+build workflow (`builds/canonical-build-workflow.ts`).
+
+Deviations and known gaps:
+
+- **`injectLogger` is not used.** `api/app.ts` has a local
+  `createLoggerMiddleware()` that wraps the same logic but guards
+  `context.executionCtx`, because Hono's `app.request()` test helper has no
+  Workers `ExecutionContext` and the upstream getter throws. It also names the
+  wide event from the concrete URL path rather than Hono's `routePath`, which is
+  still `/*` in global middleware and would make every operation's canonical log
+  line identical. `@workers-powertools/hono` is consequently used only for the
+  `WideEventVariables` type. Revisit once upstream handles a missing
+  `ExecutionContext`.
+- **Durable Objects have no logger.** Step 8 called for child loggers in
+  `ControlPlaneStoreObject` (`platforms/repository/control-plane-store-object.ts`)
+  and `BuildSessionObject` (`builds/build-session-object.ts`); neither imports the
+  logger. The queue consumer and workflow scopes were done.
+- **The artifacts logging was dropped, not migrated.** The step-7 table targeted
+  `artifacts-event-subscriptions.ts` (14 calls) and `artifacts-gateway.ts` (1) —
+  15 of ~27 total call sites. Those modules were replaced during consolidation by
+  `platforms/artifacts/{artifacts-manager,artifacts-content,event-subscriptions-manager}.ts`,
+  which contain no logging of any kind, so subscription-lifecycle observability is
+  currently absent rather than structured.
 
 ## Context
 

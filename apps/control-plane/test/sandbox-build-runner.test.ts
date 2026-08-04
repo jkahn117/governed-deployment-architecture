@@ -18,7 +18,7 @@ import {
   previewServeInnerScript,
   workerAppPreviewAssetsIgnore,
   workerAppPreviewWranglerConfig,
-} from "../src/build-runner/sandbox-build-runner.js";
+} from "../src/platforms/build-runner/sandbox-build-runner.js";
 
 describe("platformOwnedTemplateOverlayCommand", () => {
   // The overlay refreshes platform-owned files from the golden baseline onto a
@@ -200,10 +200,7 @@ describe("SandboxBuildRunner", () => {
         stderr: "",
       })
       .mockResolvedValueOnce({ success: true, exitCode: 0, stdout: "abc123", stderr: "" })
-      .mockResolvedValueOnce({ success: true, exitCode: 0, stdout: "./index.html\n", stderr: "" })
-      // serve-preview now always runs (it is the worker-app runtime gate), even
-      // without a preview hostname; only exposePort is gated on the hostname.
-      .mockResolvedValueOnce({ success: true, exitCode: 0, stdout: "preview-started", stderr: "" });
+      .mockResolvedValueOnce({ success: true, exitCode: 0, stdout: "./index.html\n", stderr: "" });
 
     const result = await runner.run(
       {
@@ -247,14 +244,14 @@ describe("SandboxBuildRunner", () => {
     expect(stageEvents.map((event) => `${event.stage}:${event.status}`)).toContain(
       "source-change-policy:completed",
     );
-    // serve-preview runs even without a preview hostname so the worker-app
-    // runtime gate cannot be skipped by environment configuration.
-    expect(stageEvents.map((event) => `${event.stage}:${event.status}`)).toContain(
+    // run() stops at publish-artifact; serve-preview is a separate call so the
+    // orchestrator can evaluate the artifact contract before preview starts.
+    expect(stageEvents.map((event) => `${event.stage}:${event.status}`)).not.toContain(
       "serve-preview:completed",
     );
   });
 
-  it("uses a DNS-safe sandbox name and preview port", async () => {
+  it("uses a DNS-safe sandbox name for the build sandbox", async () => {
     const runner = createSandboxBuildRunner(
       {} as DurableObjectNamespace<Sandbox>,
       "preview.example.com",
@@ -267,12 +264,7 @@ describe("SandboxBuildRunner", () => {
       .mockResolvedValueOnce({ success: true, exitCode: 0, stdout: "", stderr: "" })
       .mockResolvedValueOnce({ success: true, exitCode: 0, stdout: "built", stderr: "" })
       .mockResolvedValueOnce({ success: true, exitCode: 0, stdout: "abc123", stderr: "" })
-      .mockResolvedValueOnce({ success: true, exitCode: 0, stdout: "./index.html\n", stderr: "" })
-      .mockResolvedValueOnce({ success: true, exitCode: 0, stdout: "preview-started", stderr: "" });
-    sandboxMocks.exposePort.mockResolvedValueOnce({
-      port: 8080,
-      url: "https://preview.example.com",
-    });
+      .mockResolvedValueOnce({ success: true, exitCode: 0, stdout: "./index.html\n", stderr: "" });
 
     const result = await runner.run({
       buildId,
@@ -295,9 +287,224 @@ describe("SandboxBuildRunner", () => {
     expect(sandboxName).not.toContain("_");
     expect(sandboxName).toBe("crimson-badger-0fe642f1-fba302e");
     expect(`8080-${sandboxName}`.length).toBeLessThanOrEqual(63);
+    // run() no longer exposes the preview port; that moved to servePreview().
+    expect(sandboxMocks.exposePort).not.toHaveBeenCalled();
+  });
+
+  it("servePreview starts the preview server and exposes the port on the same sandbox", async () => {
+    const stageEvents: Array<{ stage: string; status: string; message?: string }> = [];
+    const runner = createSandboxBuildRunner(
+      {} as DurableObjectNamespace<Sandbox>,
+      "preview.example.com",
+    );
+
+    sandboxMocks.exec
+      .mockResolvedValueOnce({ success: true, exitCode: 0, stdout: "preview-started", stderr: "" });
+    sandboxMocks.exposePort.mockResolvedValueOnce({
+      port: 8080,
+      url: "https://preview.example.com",
+    });
+
+    const result = await runner.servePreview(
+      {
+        buildId: "build-preview",
+        sandboxName: "crimson-badger-0fe642f1-fba302e",
+        source: {
+          kind: "template-baseline",
+          templateId: "static-app-starter",
+          templateVersionId: "static-app-starter@0.1.0",
+        },
+        outputDirectory: "dist",
+      },
+      {
+        onStage: (event) => {
+          stageEvents.push(event);
+        },
+      },
+    );
+
+    expect(result).toMatchObject({ status: "succeeded", previewUrl: "https://preview.example.com" });
+    // servePreview re-attaches to the sandbox created by run() by sandboxName.
+    expect(vi.mocked(getSandbox).mock.calls[0]?.[1]).toBe("crimson-badger-0fe642f1-fba302e");
+    expect(stageEvents.map((event) => `${event.stage}:${event.status}`)).toEqual([
+      "serve-preview:running",
+      "serve-preview:completed",
+    ]);
     expect(sandboxMocks.exposePort).toHaveBeenCalledWith(8080, {
       hostname: "preview.example.com",
     });
+  });
+
+  it("servePreview runs the worker-app runtime gate even without a preview hostname", async () => {
+    const stageEvents: Array<{ stage: string; status: string; message?: string }> = [];
+    const runner = createSandboxBuildRunner({} as DurableObjectNamespace<Sandbox>);
+
+    sandboxMocks.exec
+      .mockResolvedValueOnce({ success: true, exitCode: 0, stdout: "preview-started", stderr: "" });
+
+    const result = await runner.servePreview(
+      {
+        buildId: "build-preview-no-host",
+        sandboxName: "build-preview-no-host",
+        source: {
+          kind: "template-baseline",
+          templateId: "worker-app-starter",
+          templateVersionId: "worker-app-starter@0.1.0",
+        },
+        outputDirectory: "dist",
+      },
+      {
+        onStage: (event) => {
+          stageEvents.push(event);
+        },
+      },
+    );
+
+    // serve-preview runs regardless of previewHostname (it is the worker-app
+    // runtime/data-path gate); only exposePort is gated on the hostname.
+    expect(result).toMatchObject({ status: "succeeded", previewUrl: undefined });
+    expect(sandboxMocks.exposePort).not.toHaveBeenCalled();
+    expect(stageEvents.map((event) => `${event.stage}:${event.status}`)).toContain(
+      "serve-preview:completed",
+    );
+  });
+
+  it("servePreview fails the build when the preview server does not become ready", async () => {
+    const stageEvents: Array<{ stage: string; status: string; message?: string }> = [];
+    const runner = createSandboxBuildRunner({} as DurableObjectNamespace<Sandbox>);
+
+    sandboxMocks.exec
+      .mockResolvedValueOnce({
+        success: false,
+        exitCode: 1,
+        stdout: "",
+        stderr: "preview did not become ready",
+      });
+
+    const result = await runner.servePreview(
+      {
+        buildId: "build-preview-fail",
+        sandboxName: "build-preview-fail",
+        source: {
+          kind: "template-baseline",
+          templateId: "static-app-starter",
+          templateVersionId: "static-app-starter@0.1.0",
+        },
+        outputDirectory: "dist",
+      },
+      {
+        onStage: (event) => {
+          stageEvents.push(event);
+        },
+      },
+    );
+
+    expect(result).toMatchObject({
+      status: "failed",
+      failedStage: "serve-preview",
+    });
+    expect(stageEvents.at(-1)).toMatchObject({
+      stage: "serve-preview",
+      status: "failed",
+    });
+  });
+
+  it("hybrid methods re-attach by sandbox name and do not destroy on stage failure", async () => {
+    const stageEvents: Array<{ stage: string; status: string; message?: string }> = [];
+    const runner = createSandboxBuildRunner({} as DurableObjectNamespace<Sandbox>);
+    const input = {
+      buildId: "build-hybrid",
+      sandboxName: "hybrid-sandbox",
+      source: {
+        kind: "template-baseline" as const,
+        templateId: "static-app-starter",
+        templateVersionId: "static-app-starter@0.1.0",
+      },
+      buildCommand: "pnpm build",
+      outputDirectory: "dist",
+    };
+
+    sandboxMocks.exec
+      .mockResolvedValueOnce({ success: true, exitCode: 0, stdout: "", stderr: "" })
+      .mockResolvedValueOnce({ success: true, exitCode: 0, stdout: "", stderr: "" })
+      .mockResolvedValueOnce({ success: true, exitCode: 0, stdout: "", stderr: "" })
+      .mockResolvedValueOnce({
+        success: false,
+        exitCode: 1,
+        stdout: "",
+        stderr: "build blew up",
+      });
+
+    const checkout = await runner.checkoutAndInstall(input, {
+      onStage: (event) => {
+        stageEvents.push(event);
+      },
+    });
+    expect(checkout).toMatchObject({
+      status: "succeeded",
+      sandboxName: "hybrid-sandbox",
+      workspaceDir: "/templates/static-app-starter",
+    });
+
+    const built = await runner.build(input, {
+      onStage: (event) => {
+        stageEvents.push(event);
+      },
+    });
+    expect(built).toMatchObject({
+      status: "failed",
+      failedStage: "run-build",
+      message: expect.stringContaining("build blew up"),
+    });
+
+    // Mid-method failure must leave the sandbox for Workflow retry.
+    expect(sandboxMocks.destroy).not.toHaveBeenCalled();
+    expect(vi.mocked(getSandbox).mock.calls.map((call) => call[1])).toEqual([
+      "hybrid-sandbox",
+      "hybrid-sandbox",
+    ]);
+    expect(vi.mocked(getSandbox).mock.calls.every((call) =>
+      call[2] && typeof call[2] === "object" && "normalizeId" in call[2] && call[2].normalizeId === true
+      && "sleepAfter" in call[2] && call[2].sleepAfter === "2h",
+    )).toBe(true);
+    expect(stageEvents.map((event) => `${event.stage}:${event.status}`)).toEqual([
+      "checkout-source:running",
+      "checkout-source:completed",
+      "validate-template:running",
+      "validate-template:completed",
+      "install-dependencies:running",
+      "install-dependencies:completed",
+      "run-build:running",
+      "run-build:failed",
+    ]);
+  });
+
+  it("publishArtifact returns manifest hash and output files without destroying the sandbox", async () => {
+    const runner = createSandboxBuildRunner({} as DurableObjectNamespace<Sandbox>);
+
+    sandboxMocks.exec
+      .mockResolvedValueOnce({ success: true, exitCode: 0, stdout: "manifest-abc", stderr: "" })
+      .mockResolvedValueOnce({ success: true, exitCode: 0, stdout: "./index.html\n", stderr: "" });
+
+    const result = await runner.publishArtifact({
+      buildId: "build-publish",
+      sandboxName: "publish-sandbox",
+      source: {
+        kind: "template-baseline",
+        templateId: "static-app-starter",
+        templateVersionId: "static-app-starter@0.1.0",
+      },
+      buildCommand: "pnpm build",
+      outputDirectory: "dist",
+    });
+
+    expect(result).toMatchObject({
+      status: "succeeded",
+      manifestHash: "manifest-abc",
+      outputDirectory: "dist",
+      outputFiles: ["./index.html"],
+    });
+    expect(sandboxMocks.destroy).not.toHaveBeenCalled();
   });
 
   it("fails before validation when source-change policy denies an Artifacts diff", async () => {

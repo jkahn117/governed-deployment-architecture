@@ -1,14 +1,7 @@
 import type { App } from "@gda/contracts";
-import {
-  createArtifactsRepositoryToken,
-  getArtifactsGetBinding,
-  readArtifactsRepositoryInfo,
-  readArtifactsToken,
-  readStringProperty,
-} from "../artifacts/artifacts-gateway.js";
-import type { BuildSourceSelection } from "../build-runner/build-runner.js";
-import { logger } from "../util/logger.js";
-import { isRecord } from "../util/records.js";
+import type { ArtifactsManager } from "../platforms/artifacts/artifacts-manager.js";
+import type { BuildSourceSelection } from "../platforms/build-runner/build-runner.js";
+import { logger } from "../lib.js";
 
 /**
  * Resolves the source checkout mode for a canonical build.
@@ -30,7 +23,7 @@ export async function createBuildSourceSelection(input: {
   // editablePaths + the always-editable docs allowlist). Only used on the
   // artifacts-checkout path; template-baseline builds need no overlay.
   editablePaths: string[];
-  env: unknown;
+  artifactsManager?: ArtifactsManager;
 }): Promise<BuildSourceSelection> {
   const baselineSource: BuildSourceSelection = {
     kind: "template-baseline",
@@ -48,7 +41,7 @@ export async function createBuildSourceSelection(input: {
     return baselineSource;
   }
 
-  const artifacts = getArtifactsGetBinding(input.env);
+  const artifacts = input.artifactsManager;
 
   if (artifacts === undefined) {
     log.error("build source selection cannot checkout Artifacts source", {
@@ -72,21 +65,15 @@ export async function createBuildSourceSelection(input: {
     );
   }
 
-  const repository = await artifacts.get(input.appRecord.sourceRepository.repositoryName);
-  const repositoryHandle = repository;
-  const repositoryInfo = await readArtifactsRepositoryInfo(repositoryHandle);
-  const tokenResult = await createArtifactsReadToken({
-    repositoryHandle,
-    repositoryName: input.appRecord.sourceRepository.repositoryName,
+  const repositoryName = input.appRecord.sourceRepository.repositoryName ?? input.appRecord.slug;
+  // Only the read token is needed from the binding. The remote URL is already
+  // persisted on the app's sourceRepository (saved when the repo was forked);
+  // the ArtifactsRepo RPC stub does not expose data properties at runtime.
+  const tokenResult = await artifacts.createRepositoryToken({
+    repositoryName,
+    scope: "read",
+    ttlSeconds: artifactsReadTokenTtlSeconds,
   });
-  const artifactsReadToken = readArtifactsToken(
-    tokenResult,
-    "Artifacts read token result did not include plaintext token data",
-  );
-  const remoteUrl = readStringProperty(repositoryInfo, "remote")
-    ?? readStringProperty(repository, "remote")
-    ?? readStringProperty(repositoryHandle, "remote")
-    ?? input.appRecord.sourceRepository.gitRemoteUrl;
 
   log.info("build source selection", {
     appId: input.appRecord.id,
@@ -101,10 +88,10 @@ export async function createBuildSourceSelection(input: {
     kind: "artifacts-checkout",
     templateId: input.templateId,
     templateVersionId: input.templateVersionId,
-    remoteUrl,
+    remoteUrl: input.appRecord.sourceRepository.gitRemoteUrl,
     beforeCommitSha,
     afterCommitSha: input.afterCommitSha,
-    readToken: artifactsReadToken,
+    readToken: tokenResult.plaintext,
     editablePaths: input.editablePaths,
   };
 }
@@ -114,21 +101,3 @@ function shortSha(commitSha: string): string {
 }
 
 const artifactsReadTokenTtlSeconds = 15 * 60;
-
-// Mints the short-lived read token used to checkout source for a build. Minting
-// is a first-class Artifacts binding operation (ArtifactsRepo.createToken), so
-// there is intentionally no account-API-token (REST) fallback here — see the
-// binding rule in the root AGENTS.md. A binding that cannot mint surfaces as an
-// error rather than silently routing through REST and masking the real failure.
-async function createArtifactsReadToken(input: {
-  repositoryHandle: unknown;
-  repositoryName: string;
-}): Promise<unknown> {
-  return createArtifactsRepositoryToken({
-    repositoryHandle: input.repositoryHandle,
-    scope: "read",
-    ttlSeconds: artifactsReadTokenTtlSeconds,
-    missingTokenMessage:
-      `Artifacts repository ${input.repositoryName} did not provide a read token`,
-  });
-}

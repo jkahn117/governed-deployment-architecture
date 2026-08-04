@@ -2,9 +2,10 @@ import { describe, expect, it } from "vitest";
 
 import {
   type AiGatekeeperBinding,
+  createGatekeeperAiCapabilityDeprovisioner,
   createGatekeeperAiCapabilityProvisioner,
   createStubAiCapabilityProvisioner,
-} from "../src/orchestrator/provisioners/ai-gateway.js";
+} from "../src/platforms/ai-gateway.js";
 
 describe("AiCapabilityProvisioner", () => {
   it("initializes app quota through the gatekeeper and returns the app id resource ref", async () => {
@@ -31,5 +32,21 @@ describe("AiCapabilityProvisioner", () => {
 
     await expect(provisioner.provision({ appId: "app-1", tenantId: "tenant-1" }))
       .resolves.toEqual({ resourceRef: "app-1" });
+  });
+});
+
+describe("AiCapabilityDeprovisioner", () => {
+  it("deletes app quota through the gatekeeper service binding", async () => {
+    const deletedAppIds: string[] = [];
+    const gatekeeper = {
+      async deleteQuota(appId: string) {
+        deletedAppIds.push(appId);
+      },
+    } as unknown as AiGatekeeperBinding;
+    const deprovisioner = createGatekeeperAiCapabilityDeprovisioner(gatekeeper);
+
+    await deprovisioner.deprovision({ resourceRef: "app-1" });
+
+    expect(deletedAppIds).toEqual(["app-1"]);
   });
 });

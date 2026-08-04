@@ -36,7 +36,7 @@ type BuildSessionAgentState = {
 // Agent WebSocket for live updates. Connection failure still degrades to the
 // static snapshot because live build status is convenience UI, not audit truth.
 //
-// Hosts the dashboard's only write: Approve, shown once a preview is ready.
+// Hosts the dashboard's build write: Approve, shown once a preview is ready.
 
 type SocketState = "idle" | "connecting" | "open" | "unavailable";
 
@@ -463,14 +463,10 @@ function SourceChangesCard({
   if (summary.kind === "template-baseline") {
     return (
       <div className="space-y-3 rounded-lg border p-3">
-        <p className="mb-1 flex items-center gap-2 font-medium">
-          <FileText className="size-4 text-muted-foreground" />
-          Source changes
-        </p>
+        <SourceChangesHeader summary={summary} />
         <p className="text-muted-foreground text-sm">
           Building from template baseline — no source diff available.
         </p>
-        <SourcePolicyFacts summary={summary} />
       </div>
     );
   }
@@ -480,13 +476,7 @@ function SourceChangesCard({
 
   return (
     <div className="space-y-3 rounded-lg border p-3">
-      <p className="mb-2 flex items-center gap-2 font-medium">
-        <FileText className="size-4 text-muted-foreground" />
-        Source changes
-        <span className="text-muted-foreground text-xs font-normal">
-          {filesChanged} file{filesChanged !== 1 ? "s" : ""} changed
-        </span>
-      </p>
+      <SourceChangesHeader summary={summary} />
       <ul className="space-y-0.5">
         {changedFiles.map((path) => (
           <li key={path} className="truncate font-mono text-xs">
@@ -499,65 +489,39 @@ function SourceChangesCard({
           …and {filesChanged - changedFiles.length} more
         </p>
       ) : null}
-      <SourcePolicyFacts summary={summary} />
     </div>
   );
 }
 
-// Displays policy facts emitted by the control plane; the dashboard does not
-// derive or re-enforce the source boundary client-side.
-function SourcePolicyFacts({
+// Header row for the source-change card: title, changed-file count, and the
+// policy decision id that authorized this diff. The id is the only source-policy
+// fact surfaced here — the allowed-path list and boundary prose were removed
+// because by the time a reviewer sees this card the policy has already been
+// applied, so re-stating the rules adds noise rather than information. The
+// control plane still emits both facts on the event for audit purposes.
+function SourceChangesHeader({
   summary,
 }: {
   summary: BuildSourceChangeSummary;
 }) {
-  const { allowedEditablePaths, sourcePolicyBoundary } = summary;
-
-  if (allowedEditablePaths === undefined && sourcePolicyBoundary === undefined) {
-    return null;
-  }
+  const filesChanged = summary.kind === "template-baseline" ? undefined : summary.filesChanged;
+  const policyDecisionId = summary.sourcePolicyBoundary?.policyDecisionId;
 
   return (
-    <div className="grid gap-3 border-t pt-3 sm:grid-cols-2">
-      {allowedEditablePaths !== undefined ? (
-        <div className="space-y-2">
-          <p className="text-muted-foreground text-xs font-medium uppercase tracking-wide">
-            Allowed editable paths
-          </p>
-          {allowedEditablePaths.length === 0 ? (
-            <p className="text-muted-foreground text-xs">
-              No editable paths emitted by the control plane.
-            </p>
-          ) : (
-            <ul className="space-y-1">
-              {allowedEditablePaths.map((entry) => (
-                <li
-                  key={`${entry.kind}:${entry.path}`}
-                  className="flex items-center gap-2 text-xs"
-                >
-                  <Badge variant="outline" className="shrink-0 capitalize">
-                    {entry.kind}
-                  </Badge>
-                  <code className="truncate">{entry.path}</code>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      ) : null}
-
-      {sourcePolicyBoundary !== undefined ? (
-        <div className="space-y-2">
-          <p className="text-muted-foreground text-xs font-medium uppercase tracking-wide">
-            Source-policy boundary
-          </p>
-          <p className="text-muted-foreground text-xs">
-            {sourcePolicyBoundary.description}
-          </p>
-          <p className="text-muted-foreground text-xs">
-            Policy decision <code>{sourcePolicyBoundary.policyDecisionId}</code>
-          </p>
-        </div>
+    <div className="flex flex-wrap items-baseline justify-between gap-2">
+      <p className="flex items-center gap-2 font-medium">
+        <FileText className="size-4 text-muted-foreground" />
+        Source changes
+        {filesChanged !== undefined ? (
+          <span className="text-muted-foreground text-xs font-normal">
+            {filesChanged} file{filesChanged !== 1 ? "s" : ""} changed
+          </span>
+        ) : null}
+      </p>
+      {policyDecisionId !== undefined ? (
+        <p className="text-muted-foreground text-xs">
+          Policy decision <code>{policyDecisionId}</code>
+        </p>
       ) : null}
     </div>
   );

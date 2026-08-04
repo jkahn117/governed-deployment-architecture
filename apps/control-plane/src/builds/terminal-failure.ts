@@ -4,10 +4,10 @@ import {
   createTerminalFailureEvent,
 } from "@gda/build-lifecycle";
 import type { BuildAttempt, BuildSession } from "@gda/contracts";
-import type { BuildRunner } from "../build-runner/build-runner.js";
-import type { BuildSessionObjectStub } from "../bindings.js";
-import type { ControlPlaneRepository } from "../persistence/repository.js";
-import { createId } from "../util/ids.js";
+import type { BuildRunner } from "../platforms/build-runner/build-runner.js";
+import type { BuildSessionObjectStub } from "../compose.js";
+import type { ControlPlaneRepository } from "../platforms/repository/repository.js";
+import { persistBuildAttemptTransition } from "./build-attempt-transition.js";
 
 /**
  * Failure funnel used by approval timeout, promotion denial, deploy failure, and
@@ -27,7 +27,13 @@ export async function finishFailedBuild(input: {
   const buildAttempt = await repository.getBuildAttempt(input.buildAttemptId);
   const buildSession = await repository.getBuildSession(input.buildSessionId);
 
-  if (buildAttempt !== undefined && buildSession !== undefined) {
+  // Already-terminal attempts (e.g. contract step called failBuild then threw
+  // NonRetryableError) skip a second failed transition/event; still cleanup.
+  if (
+    buildAttempt !== undefined
+    && buildSession !== undefined
+    && buildAttempt.status !== "failed"
+  ) {
     await recordFailedBuildState({
       repository,
       sessionObject,
@@ -38,6 +44,8 @@ export async function finishFailedBuild(input: {
     });
   }
 
+  // Prefer the DNS-safe preview sandbox name (set at checkout+install) so
+  // mid-pipeline exhaustion cleans the real container, not buildAttemptId alone.
   await runner.cleanup(
     buildAttempt?.previewSandboxName === undefined
       ? input.buildAttemptId
@@ -50,7 +58,7 @@ export async function finishFailedBuild(input: {
   };
 }
 
-/** Writes terminal failed state to durable records and the live build session. */
+/** Writes terminal failed state through the shared durable-first transition seam. */
 export async function recordFailedBuildState(input: {
   repository: ControlPlaneRepository;
   sessionObject: BuildSessionObjectStub;
@@ -59,27 +67,26 @@ export async function recordFailedBuildState(input: {
   now: string;
   failureMessage: string;
 }): Promise<CanonicalBuildWorkflowResult> {
-  const existingEvents = await input.repository.listBuildProgressEvents(input.buildAttempt.id);
-  const failureEvent = createTerminalFailureEvent({
-    id: createId("build_event"),
-    buildAttemptId: input.buildAttempt.id,
-    sequence: existingEvents.length,
-    message: input.failureMessage,
-    now: input.now,
-  });
-  await input.repository.saveBuildProgressEvents([failureEvent]);
-  await input.sessionObject.appendEvents([failureEvent]);
-
   const failed = createFailedBuildUpdate({
     buildAttempt: input.buildAttempt,
     buildSession: input.buildSession,
     now: input.now,
     failureMessage: input.failureMessage,
   });
-  await input.repository.saveBuildAttempt(failed.buildAttempt);
-  await input.repository.saveBuildSession(failed.buildSession);
-  await input.sessionObject.setBuildAttempt(failed.buildAttempt);
-  await input.sessionObject.setSession(failed.buildSession);
+  await persistBuildAttemptTransition({
+    repository: input.repository,
+    sessionObject: input.sessionObject,
+    transition: "failed",
+    buildAttempt: failed.buildAttempt,
+    buildSession: failed.buildSession,
+    createEvent: ({ id, sequence }) => createTerminalFailureEvent({
+      id,
+      buildAttemptId: input.buildAttempt.id,
+      sequence,
+      message: input.failureMessage,
+      now: input.now,
+    }),
+  });
 
   return { buildAttemptId: failed.buildAttempt.id, status: failed.buildAttempt.status };
 }

@@ -1,6 +1,6 @@
-import { errorBody } from "../http/json.js";
+import { errorBody } from "../api/json.js";
 import { resolveCallerContext } from "../identity.js";
-import type { ControlPlaneRepository } from "../persistence/repository.js";
+import type { ControlPlaneRepository } from "../platforms/repository/repository.js";
 
 const BUILD_SESSION_AGENT_BINDING = "BUILD_SESSIONS";
 

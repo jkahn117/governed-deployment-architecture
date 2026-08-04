@@ -17,23 +17,24 @@
  *   index1: scriptName — WAE index field for efficient per-app row filtering
  */
 
-// WFP user-Worker script names produced by the control-plane deployer have the
-// Heroku-style shape `<adjective>-<noun>-<8 hex>` (see createProjectName), e.g.
-// "quiet-panda-1a2b3c4d". Platform Workers (gda-app-router, gda-control-plane,
-// gda-tail-worker, …) are all prefixed `gda-` and never match this shape.
-const USER_WORKER_SCRIPT_PATTERN = /^[a-z]+-[a-z]+-[0-9a-f]{8}$/;
+// Platform Workers (gda-app-router, gda-control-plane, gda-tail-worker,
+// gda-ai-gatekeeper, …) are all prefixed `gda-` and never carry user-app logs.
+// User-Worker script names are slug-derived and open-ended (see appSlugSchema in
+// @gda/contracts), so we discriminate by excluding the platform prefix rather
+// than positively matching a naming shape — a positive regex cannot enumerate the
+// slug namespace and would drop new apps whose names fall outside it.
 const PLATFORM_SCRIPT_PREFIX = "gda-";
 
 // Returns the user-Worker script name to log under, or undefined when the event
 // belongs to a platform Worker (or has no script name) and should be skipped.
 // The script name is the per-app identifier we persist; the dashboard reader
-// recomputes it from the app id, so no app id needs to be recovered here.
+// recomputes it from the app record, so no app id needs to be recovered here.
 function identifyUserWorkerScript(scriptName: string | null): string | undefined {
   if (scriptName === null || scriptName.startsWith(PLATFORM_SCRIPT_PREFIX)) {
     return undefined;
   }
 
-  return USER_WORKER_SCRIPT_PATTERN.test(scriptName) ? scriptName : undefined;
+  return scriptName;
 }
 
 // Joins a log message array into a single string. `TraceLog.message` is typed

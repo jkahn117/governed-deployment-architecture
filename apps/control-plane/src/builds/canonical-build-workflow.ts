@@ -4,8 +4,16 @@ import type {
   CanonicalBuildWorkflowPayload,
   CanonicalBuildWorkflowResult,
 } from "@gda/build-lifecycle";
-import { logger } from "../util/logger.js";
-import { executeBuild } from "./build-phase.js";
+import { logger } from "../lib.js";
+import { compose } from "../compose.js";
+import {
+  runBuildStep,
+  runCheckoutAndInstallStep,
+  runPublishArtifactStep,
+  runServePreviewStep,
+  runStoreArtifactStep,
+  runValidateArtifactContractStep,
+} from "./build-phase.js";
 import { executePromotion } from "./promotion-phase.js";
 import {
   resolveBuildStepRuntime,
@@ -13,20 +21,21 @@ import {
   resolvePromotionStepRuntime,
 } from "./runtime.js";
 import { finishFailedBuild } from "./terminal-failure.js";
+import type {
+  BuildCheckoutHandoff,
+  BuildPreviewHandoff,
+  BuildPublishHandoff,
+  ExecuteBuildInput,
+  ExecuteBuildResult,
+} from "./types.js";
 
 /**
- * Canonical build Workflow: build → wait for human approval → promote.
+ * Canonical build Workflow: per-stage build steps → wait for human approval → promote.
  *
- * Step 1 runs the build and starts the preview file server in the sandbox,
- * streaming stage events to clients. The Workflow then pauses with
- * waitForEvent until the human approves the preview in the dashboard (or the
- * 24-hour window expires). On approval, Step 2 runs build-promotion policy
- * and writes the immutable AppVersion + production Deployment, then destroys
- * the sandbox. On timeout, the build is marked failed and the sandbox freed.
- *
- * The single Workflow per build keeps the full audit trail in one place:
- * build events, the approval event, and promotion outcome all belong to the
- * same durable execution record.
+ * Build-phase stages are discrete `step.do` calls with typed handoffs and
+ * per-stage retries so the Workflow UI matches build-session stage granularity.
+ * Promotion stays one step with internal checkpointing. Tenant progress still
+ * streams via build-session events; operators use Workflow steps.
  */
 
 // Human approval event type; payload carries the approving actor for audit.
@@ -34,6 +43,18 @@ type BuildApprovalEvent = {
   actorId: string;
   diagnostics?: { correlationId: string };
 };
+
+function isExecuteBuildResult(
+  value: BuildCheckoutHandoff | BuildPublishHandoff | BuildPreviewHandoff | ExecuteBuildResult,
+): value is ExecuteBuildResult {
+  return "status" in value && (value.status === "failed" || value.status === "preview-ready");
+}
+
+function isPreviewReady(
+  value: BuildCheckoutHandoff | Extract<ExecuteBuildResult, { status: "preview-ready" }>,
+): value is Extract<ExecuteBuildResult, { status: "preview-ready" }> {
+  return "status" in value && value.status === "preview-ready";
+}
 
 export class CanonicalBuildWorkflow extends WorkflowEntrypoint<
   Env,
@@ -58,6 +79,10 @@ export class CanonicalBuildWorkflow extends WorkflowEntrypoint<
     });
     log.info("build workflow started");
 
+    // Compose all resolved ports once from env. Each step resolver receives
+    // Services instead of env, so no workflow code imports bindings.ts.
+    const services = await compose(this.env);
+
     // Funnel ANY escaped error (a thrown lookup/persistence error, retry
     // exhaustion, or a NonRetryableError binding guard) into a single terminal
     // failure step. Without this, such failures fail the Workflow at the
@@ -66,7 +91,7 @@ export class CanonicalBuildWorkflow extends WorkflowEntrypoint<
     // polling build status. Durable execution guarantees this catch runs even
     // after retry exhaustion, so every build reaches a reported terminal state.
     try {
-      return await this.runOrchestration(event, step);
+      return await this.runOrchestration(event, step, services);
     } catch (error) {
       const failureMessage = error instanceof Error ? error.message : String(error);
 
@@ -74,8 +99,7 @@ export class CanonicalBuildWorkflow extends WorkflowEntrypoint<
         "record terminal build failure",
         { retries: { limit: 3, delay: "5 seconds", backoff: "exponential" } },
         async () => {
-          const env = this.env;
-          const runtime = await resolveFailureStepRuntime(env, payload);
+          const runtime = await resolveFailureStepRuntime(services, payload);
 
           // Without the session binding we cannot write terminal state; report
           // failed so the Workflow result still reflects the outcome.
@@ -100,36 +124,129 @@ export class CanonicalBuildWorkflow extends WorkflowEntrypoint<
   private async runOrchestration(
     event: Readonly<WorkflowEvent<CanonicalBuildWorkflowPayload>>,
     step: WorkflowStep,
+    services: Awaited<ReturnType<typeof compose>>,
   ): Promise<CanonicalBuildWorkflowResult> {
     const payload = event.payload;
 
-    // --- Step 1: Build and serve preview ---
-    // Retries are capped: container builds are expensive and not idempotent.
-    const buildResult = await step.do(
-      "build and serve preview",
-      { retries: { limit: 2, delay: "10 seconds", backoff: "exponential" }, timeout: "15 minutes" },
-      async () => {
-        const env = this.env;
-        const runtime = await resolveBuildStepRuntime(env, payload);
+    const buildInput = async (): Promise<ExecuteBuildInput> => {
+      const runtime = await resolveBuildStepRuntime(services, payload);
 
-        if (runtime === undefined) {
-          throw new NonRetryableError(
-            "build session binding was not available in the canonical build workflow",
-          );
+      if (runtime === undefined) {
+        throw new NonRetryableError(
+          "build session binding was not available in the canonical build workflow",
+        );
+      }
+
+      return {
+        ...runtime,
+        ...(services?.artifactsManager !== undefined
+          ? { artifactsManager: services.artifactsManager }
+          : {}),
+        payload: { ...payload, workflowInstanceId: event.instanceId },
+      };
+    };
+
+    // --- Build phase: per-stage steps with typed handoffs ---
+
+    // Each step throws on failure so Workflow retries apply. Successful handoffs
+    // (and preview-ready short-circuit) are returned as serializable step output.
+    const checkoutResult = await step.do(
+      "checkout and install",
+      { retries: { limit: 2, delay: "10 seconds", backoff: "exponential" }, timeout: "10 minutes" },
+      async (): Promise<BuildCheckoutHandoff | Extract<ExecuteBuildResult, { status: "preview-ready" }>> => {
+        const result = await runCheckoutAndInstallStep(await buildInput());
+        if (isExecuteBuildResult(result)) {
+          if (result.status === "preview-ready") {
+            return result;
+          }
+          // Policy denies already terminal-failed durable state — non-retryable.
+          if (result.failureKind === "policy-denied") {
+            throw new NonRetryableError(result.failureMessage);
+          }
+          throw new Error(result.failureMessage);
         }
-
-        return executeBuild({
-          ...runtime,
-          env,
-          payload: { ...payload, workflowInstanceId: event.instanceId },
-        });
+        return result;
       },
     );
 
-    // A build failure terminates the Workflow — no approval needed.
-    if (buildResult.status === "failed") {
-      return { buildAttemptId: payload.buildAttemptId, status: "failed" };
+    if (isPreviewReady(checkoutResult)) {
+      // Already preview-ready short-circuit — skip remaining build steps.
+      return this.waitAndPromote(event, step, services, checkoutResult);
     }
+
+    const buildHandoff = await step.do(
+      "run build",
+      { retries: { limit: 1, delay: "10 seconds", backoff: "exponential" }, timeout: "15 minutes" },
+      async (): Promise<BuildCheckoutHandoff> => {
+        const result = await runBuildStep(await buildInput(), checkoutResult);
+        if (isExecuteBuildResult(result)) {
+          throw new Error(result.status === "failed" ? result.failureMessage : "unexpected preview-ready");
+        }
+        return result;
+      },
+    );
+
+    const publishHandoff = await step.do(
+      "publish artifact",
+      { retries: { limit: 2, delay: "10 seconds", backoff: "exponential" }, timeout: "5 minutes" },
+      async (): Promise<BuildPublishHandoff> => {
+        const result = await runPublishArtifactStep(await buildInput(), buildHandoff);
+        if (isExecuteBuildResult(result)) {
+          throw new Error(result.status === "failed" ? result.failureMessage : "unexpected preview-ready");
+        }
+        return result;
+      },
+    );
+
+    // Contract violations are terminal: failBuild inside helper + NonRetryableError.
+    const contractHandoff = await step.do(
+      "validate artifact contract",
+      { retries: { limit: 0, delay: "1 second" }, timeout: "1 minute" },
+      async (): Promise<BuildPublishHandoff> => {
+        const result = await runValidateArtifactContractStep(await buildInput(), publishHandoff);
+        if (isExecuteBuildResult(result)) {
+          throw new NonRetryableError(
+            result.status === "failed" ? result.failureMessage : "unexpected preview-ready",
+          );
+        }
+        return result;
+      },
+    );
+
+    const previewHandoff = await step.do(
+      "serve preview",
+      { retries: { limit: 1, delay: "10 seconds", backoff: "exponential" }, timeout: "10 minutes" },
+      async (): Promise<BuildPreviewHandoff> => {
+        const result = await runServePreviewStep(await buildInput(), contractHandoff);
+        if (isExecuteBuildResult(result)) {
+          throw new Error(result.status === "failed" ? result.failureMessage : "unexpected preview-ready");
+        }
+        return result;
+      },
+    );
+
+    const buildResult = await step.do(
+      "store artifact",
+      { retries: { limit: 1, delay: "10 seconds", backoff: "exponential" }, timeout: "5 minutes" },
+      async (): Promise<Extract<ExecuteBuildResult, { status: "preview-ready" }>> => {
+        const result = await runStoreArtifactStep(await buildInput(), previewHandoff);
+        if (result.status === "failed") {
+          throw new Error(result.failureMessage);
+        }
+        return result;
+      },
+    );
+
+    return this.waitAndPromote(event, step, services, buildResult);
+  }
+
+  private async waitAndPromote(
+    event: Readonly<WorkflowEvent<CanonicalBuildWorkflowPayload>>,
+    step: WorkflowStep,
+    services: Awaited<ReturnType<typeof compose>>,
+    buildResult: Extract<ExecuteBuildResult, { status: "preview-ready" }>,
+  ): Promise<CanonicalBuildWorkflowResult> {
+    const payload = event.payload;
 
     // --- Wait for human approval ---
     // The dashboard calls POST /operations/approveBuild which sends this event.
@@ -147,8 +264,7 @@ export class CanonicalBuildWorkflow extends WorkflowEntrypoint<
         "expire build on approval timeout",
         { retries: { limit: 1, delay: "5 seconds" } },
         async () => {
-          const env = this.env;
-          const runtime = await resolveFailureStepRuntime(env, payload);
+          const runtime = await resolveFailureStepRuntime(services, payload);
 
           if (runtime === undefined) {
             return { buildAttemptId: payload.buildAttemptId, status: "failed" as const };
@@ -165,15 +281,12 @@ export class CanonicalBuildWorkflow extends WorkflowEntrypoint<
       );
     }
 
-    // --- Step 2: Promote to production ---
-    // Runs build-promotion policy, writes the AppVersion, deploys via the
-    // Deployer port, writes the Deployment, then destroys the sandbox.
+    // --- Promote to production (one step; internal checkpointing) ---
     return step.do(
       "promote to production",
       { retries: { limit: 2, delay: "10 seconds", backoff: "exponential" }, timeout: "5 minutes" },
       async () => {
-        const env = this.env;
-        const runtime = await resolvePromotionStepRuntime(env, payload);
+        const runtime = await resolvePromotionStepRuntime(services, payload);
 
         if (runtime === undefined) {
           throw new NonRetryableError(

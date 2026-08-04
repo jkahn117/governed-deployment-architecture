@@ -6,14 +6,14 @@ import {
   staticAppStarterTemplateId,
   staticAppStarterTemplateVersionId,
 } from "@gda/template-registry";
-import { createControlPlaneApp } from "../src/http/app.js";
+import { createControlPlaneApp } from "../src/api/app.js";
 import {
   type ControlPlaneRepository,
   createInMemoryControlPlaneRepository,
-} from "../src/persistence/repository.js";
-import { createStubBuildRunner } from "../src/build-runner/stub-build-runner.js";
-import { createStubDeployer } from "../src/deploy/stub-deployer.js";
-import { createInMemoryArtifactStore } from "../src/built-artifacts/in-memory-artifact-store.js";
+} from "../src/platforms/repository/repository.js";
+import { createStubBuildRunner } from "../src/platforms/build-runner/stub-build-runner.js";
+import { createStubDeployer } from "../src/platforms/deploy/stub-deployer.js";
+import { createInMemoryArtifactStore } from "../src/platforms/artifact-store.js";
 import { executeBuild } from "../src/builds/build-phase.js";
 import { executePromotion } from "../src/builds/promotion-phase.js";
 
@@ -166,7 +166,7 @@ async function runWorkerAppSmoke(controlPlane: ControlPlaneRequester): Promise<v
   const latestDeployment = await pollForActiveDeployment(controlPlane, appId);
 
   // After deploy the promotion path has provisioned an isolated D1 database and
-  // persisted its id on the app (stub: d1-local-<appId>) and applied migrations.
+  // persisted its id on the app (stub: gda-<slug>) and applied migrations.
   // The governed query now passes the ownership and provisioned-database gates;
   // the in-process smoke has no live D1, so it stops at the live-config gate with
   // 503 (not 409/404). This proves provision -> migrate -> governed-access wiring.
@@ -391,7 +391,9 @@ function createSmokeEnv(repository: ControlPlaneRepository): Record<string, unkn
               repository,
               buildSession,
               runner,
-              deployer,
+              // Smoke runs without WFP config, so both deploy targets resolve
+              // to the same stub deployer.
+              deployerForTarget: async () => deployer,
               payload,
               buildResult,
             });

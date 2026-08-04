@@ -1,12 +1,11 @@
-import { type QueryAppDatabaseRequest, queryAppDatabaseResponseSchema } from "@gda/contracts";
+import { type App, type CapabilityGrant, type CapabilityKind, type QueryAppDatabaseRequest, queryAppDatabaseResponseSchema } from "@gda/contracts";
 import { evaluateQueryAppDatabasePolicy } from "@gda/policy";
-import { getWfpDeployConfig } from "../bindings.js";
-import { runD1Query } from "../d1/d1-rest.js";
-import { badRequest, conflict, type JsonResult, forbidden, notFound, serviceUnavailable } from "../http/json.js";
+import type { Services } from "../compose.js";
+import { runD1Query } from "../platforms/d1-rest.js";
+import { badRequest, conflict, type JsonResult, forbidden, notFound, serviceUnavailable } from "../api/json.js";
 import type { CallerContext } from "../identity.js";
-import type { ControlPlaneRepository } from "../persistence/repository.js";
-import { findCapabilityGrant } from "../util/capability-grants.js";
-import { createId } from "../util/ids.js";
+import type { ControlPlaneRepository } from "../platforms/repository/repository.js";
+import { createId } from "../lib.js";
 
 /**
  * Governed SQL access to a worker-app's platform-provisioned D1 database.
@@ -23,13 +22,25 @@ import { createId } from "../util/ids.js";
  * or broad deletes). This is not a full SQL parser; it is a conservative safety
  * rail before a future richer statement policy attaches here.
  */
+
+// Shared lookup for `App.capabilityGrants` (ADR-0005). Every capability (D1
+// today, more later) is tracked as a `CapabilityGrant` in a flat array rather
+// than a dedicated per-capability field. Inlined here because this is the only
+// HTTP-operation caller; the promotion path does its own inline lookup.
+function findCapabilityGrant(
+  app: App,
+  capability: CapabilityKind,
+): CapabilityGrant | undefined {
+  return app.capabilityGrants.find((grant) => grant.capability === capability);
+}
+
 export async function queryAppDatabase(input: {
   repository: ControlPlaneRepository;
   caller: CallerContext;
   request: QueryAppDatabaseRequest;
-  env: unknown;
+  services: Services;
 }): Promise<JsonResult> {
-  const { repository, caller, request, env } = input;
+  const { repository, caller, request, services } = input;
   const appRecord = await repository.getApp(request.appId);
   const policyDecision = evaluateQueryAppDatabasePolicy({
     context: {
@@ -81,7 +92,7 @@ export async function queryAppDatabase(input: {
   // Querying a real database requires the live account credentials the control
   // plane holds only in approved deployed environments. Local dev / stub
   // deployments have a placeholder database id and no live D1 to reach.
-  const wfpDeployConfig = getWfpDeployConfig(env);
+  const wfpDeployConfig = services.wfpDeployConfig;
 
   if (wfpDeployConfig === undefined) {
     return serviceUnavailable(

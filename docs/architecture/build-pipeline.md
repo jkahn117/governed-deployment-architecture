@@ -10,34 +10,85 @@ This doc is the "what actually happens inside the build" view.
 
 ## Stage sequence
 
-A canonical build runs as a Cloudflare Workflow. The build phase
-(`builds/build-phase.ts`) drives the `BuildRunner` through these stages
-(`build-runner/build-runner.ts`, `BuildExecutionStage`); the promotion phase
-(`builds/promotion-phase.ts`) runs after human approval.
+A canonical build runs as a Cloudflare Workflow (`builds/canonical-build-workflow.ts`).
+The **build phase** is discrete Workflow `step.do` calls with typed handoffs and
+per-stage retries; the **promotion phase** (`builds/promotion-phase.ts`) stays
+one step after human approval (internal checkpointing handles promotion retry).
+
+### Two observability channels
+
+| Channel | Audience | Source |
+| --- | --- | --- |
+| Workflow steps | Operators (Cloudflare dashboard) | `step.do` names / status |
+| Build-session events | Tenants (app dashboard) | `onStage` → build progress events |
+
+Both remain. The dashboard does not consume Workflow step status.
+
+### Workflow steps vs runner methods vs orchestration
+
+| Workflow `step.do` | Retries | Who runs it |
+| --- | --- | --- |
+| checkout and install | 2 | Setup + `BuildRunner.checkoutAndInstall()` (checkout, source-change policy, validate-template placeholder, install) |
+| run build | 1 | `BuildRunner.build()` |
+| publish artifact | 2 | `BuildRunner.publishArtifact()` |
+| validate artifact contract | 0 (non-retryable) | Orchestration: `evaluateArtifactContract` — **not** a runner method |
+| serve preview | 1 | `BuildRunner.servePreview()` |
+| store artifact | 1 | Orchestration: `readArtifactArchive` + `ArtifactStore.put` + preview-ready |
+| wait for human approval | — | `waitForEvent` |
+| promote to production | 2 | `executePromotion` (one step; internal stages) |
+
+A thin `BuildRunner.run()` still composes checkout → build → publish for expand-phase
+callers/tests; the Workflow uses the hybrid methods directly.
+
+### Sandbox continuity
+
+The sandbox filesystem is ephemeral and tied to the running container. Back-to-back
+build steps re-attach by stable name with `normalizeId: true` and `sleepAfter: "2h"`.
+Retryable mid-stage failures **do not** destroy the sandbox so Workflow can retry
+against the same workspace. Cleanup runs on terminal failure, approval timeout, and
+successful promotion. Approval wait is after store-artifact (archive is already durable).
 
 ```text
 push (deploy branch)
   -> queue consumer -> Workflow
-  --- build phase (BuildRunner, in sandbox) ---------------------------
-  checkout-source        clone tenant fork @ commit + platform overlay
-  source-change-policy   git diff before..after -> evaluateSourceChangePolicy
-  validate-template      (placeholder today)
-  install-dependencies   pnpm install in the isolated sandbox
-  run-build              template buildCommand (pnpm run build)
-  publish-artifact       deterministic manifest hash of dist/
-  (artifact contract)    evaluateArtifactContract(dist files)   [build-phase]
-  serve-preview          serve preview; worker-app = runtime/data-path gate
-  (archive)              read dist/ -> ArtifactStore.put()       [build-phase]
+  --- build phase (per-stage Workflow steps) --------------------------
+  [step] checkout and install
+    checkout-source        clone tenant fork @ commit + platform overlay
+    source-change-policy   git diff before..after -> evaluateSourceChangePolicy
+    validate-template      (placeholder today)
+    install-dependencies   pnpm install in the isolated sandbox
+  [step] run build
+    run-build              template buildCommand (pnpm run build)
+  [step] publish artifact
+    publish-artifact       deterministic manifest hash + output file listing
+  [step] validate artifact contract   [orchestration]
+    evaluateArtifactContract(output files)
+  [step] serve preview
+    serve-preview          runner.servePreview(); worker-app = runtime/data gate
+  [step] store artifact               [orchestration]
+    read output dir -> ArtifactStore.put(); mark preview-ready
   --- Workflow waits for approveBuild (human) ------------------------
-  --- promotion phase ------------------------------------------------
+  --- promotion phase (one Workflow step) ----------------------------
   build-promotion policy -> AppVersion
   capability provisioning -> D1 provision, AI gatekeeper initQuota
-  worker-app only: apply migrations
-  deploy (WFP) + inject bindings -> Deployment(active)
+  capability follow-up    -> D1 applies artifact migrations (run-once)
+  deploy -> target from template deployTarget; inject bindings
+         -> Deployment(active)
 ```
 
-Only `static-app` (Vinext) and `worker-app` (Hono API + D1 + SPA) templates
-exist today; both deploy to the `wfp-worker` target.
+`validate-template` (a runner stage inside checkout+install) and
+`validate-artifact-contract` (an orchestration Workflow step) are distinct: the
+former is still a no-op placeholder for validating the *source* tree, the latter
+checks the *built output*. A contract violation fails the build under its own
+`validate-artifact-contract` stage and is non-retryable; a passing check emits no
+progress event.
+
+Only `static-app` (Vinext) and `worker-app` (Hono API + D1 + SPA) templates exist
+today, and they deploy to **different** targets: `static-app` declares
+`wfp-assets` (assets only) and `worker-app` declares `wfp-worker` (module Worker
++ bindings). The target is per-template data (`artifactContract.deployTarget` in
+`@gda/template-registry`), so promotion selects the deploy adapter from the app's
+template rather than from a single composed default.
 
 ## Source selection
 
@@ -59,7 +110,7 @@ docs allowlist (`alwaysEditablePaths` from `@gda/policy`).
 
 A tenant repository is a long-lived **fork** of the golden template baseline, created lazily by `prepareSourceRepository` before the first deployment. Policy denies tenant pushes outside `editablePaths`, so the fork's platform-owned files (build config, shaping scripts, `wrangler.jsonc`, etc.) are frozen at fork time and never change via tenant pushes.
 
-The overlay (`build-runner/sandbox-build-runner.ts`,
+The overlay (`platforms/build-runner/sandbox-build-runner.ts`,
 `platformOwnedTemplateOverlayCommand`) reconciles that at build time. After the
 fork is cloned, it copies the **current** golden baseline (baked in the runner
 image) over the checkout, so every build runs "tenant's code + platform's current
@@ -110,21 +161,32 @@ template today).
 - **`publish-artifact`** computes a deterministic manifest hash over the sorted
   `dist/` tree — the content-addressed artifact identity.
 - **Artifact contract** (`build-phase.ts` -> `evaluateArtifactContract`): the
-  produced `dist/` file list must satisfy the template's `artifactContract`
-  before archive or deploy. `static-app` is assets + a Vinext server module;
-  `worker-app` requires `_worker.js`, `index.html`, and `migrations/0001_init.sql`
-  and forbids a leftover `client/` subtree.
+  produced output file list must satisfy the template's `artifactContract`
+  before preview, archive, or deploy. The contract is a `requiredFiles` /
+  `forbiddenPaths` pair per template, not a per-framework rule:
+
+  | Template     | `outputDirectory` | `requiredFiles`                                        | `forbiddenPaths` | `deployTarget` |
+  | ------------ | ----------------- | ------------------------------------------------------ | ---------------- | -------------- |
+  | `static-app` | `dist/client`     | `index.html`                                             | (none)           | `wfp-assets`   |
+  | `worker-app` | `dist`            | `_worker.js`, `index.html`, `migrations/0001_init.sql`   | `client/`        | `wfp-worker`   |
+
+  A trailing `/` in `forbiddenPaths` matches a directory prefix — `client/` is how
+  `worker-app` rejects a leftover unflattened Vite client subtree.
 
 ## serve-preview (and the worker-app runtime gate)
 
-`serve-preview` starts a preview server in the still-alive sandbox. It runs
-regardless of whether a public preview hostname is configured; only the
-`exposePort` step that turns it into a public URL is gated on the hostname. The
-preview shape is detected from the built output:
+`runner.servePreview()` starts a preview server in the still-alive sandbox,
+re-attaching by `sandboxName` to the sandbox `run()` created. The build phase
+calls it only after the artifact contract passes. It runs regardless of whether a
+public preview hostname is configured; only the `exposePort` step that turns it
+into a public URL is gated on the hostname. The preview shape is detected from
+the built output:
 
-- **static** — a small Node file server over `dist/`.
-- **vinext** (`dist/server/index.js`) — `vinext start`.
-- **worker-app** (`dist/_worker.js`) — the build's **runtime gate**:
+- **static** — a small Node file server over the template's output directory
+  (`dist/client` for `static-app`), resolved to an absolute path so the
+  directory-containment check on each request is reliable.
+- **vinext** (`server/index.js` in the output) — `vinext start`.
+- **worker-app** (`_worker.js` in the output) — the build's **runtime gate**:
   1. stage a `dist-preview/` copy (so `dist/` stays byte-identical to its
      manifest hash; the archive is read after this stage);
   2. write a platform-owned preview `wrangler` config (`main` -> built
@@ -159,18 +221,28 @@ build failed and cleans up the sandbox.
 1. Run build-promotion policy; persist the decision (audit-first).
 2. Create the immutable `AppVersion`.
 3. **Capability provisioning loop:** for each capability declared on the app's
-   template, run the matching `CapabilityProvisioner` under
-   `orchestrator/provisioners/`. Today this is D1
-   (`provisioners/d1.ts` — provisions an isolated D1 database for worker-apps)
-   and AI (`provisioners/ai-gateway.ts` — calls `initQuota` on the gatekeeper
-   DO to write the per-app request limit).
-4. **worker-app only:** apply the artifact's migrations against the provisioned
-   D1 database run-once (`orchestrator/apply-migrations.ts`).
-5. Deploy the artifact to the `wfp-worker` target. The deployer
-   (`deploy/wfp-worker-deployer.ts`) injects platform-owned bindings
-   data-driven from `app.capabilityGrants` (`ASSETS`, `DB` → D1 database id,
-   `AI` → gatekeeper service binding with `props: { appId }`); the tenant
-   cannot add bindings or choose resource ids.
+   template, run the matching entry from the `AppCapabilities` registry
+   (`platforms/app-capabilities.ts`), which pairs each capability kind with its
+   provisioner, its binding factory, and an optional follow-up. Today that is D1
+   (`platforms/d1-provisioner.ts` — provisions an isolated database) and AI
+   (`platforms/ai-gateway.ts` — calls `initQuota` on the gatekeeper DO to write
+   the per-app request limit). The loop is checkpointed: it is skipped once the
+   `capabilities-prepared` promotion stage is complete, and promotion refuses to
+   continue unless every declared capability ended with a durable grant.
+4. **Capability follow-up:** a second pass runs each capability's optional
+   `followUp` hook, checkpointed as `migrations-applied`. Only D1 defines one —
+   applying the artifact's migrations run-once against the provisioned database
+   (`platforms/apply-migrations.ts`). This is capability-driven, not a
+   `worker-app` special case; capabilities without a follow-up are skipped.
+5. Deploy the artifact to **the target the app's template declares**
+   (`artifactContract.deployTarget`): `wfp-assets` for `static-app`,
+   `wfp-worker` for `worker-app`. Promotion resolves the adapter through the
+   `DeployerForTarget` resolver supplied by the composition root, so the choice
+   follows app data rather than a single pre-selected deployer. The worker
+   deployer (`platforms/deploy/wfp-worker-deployer.ts`) injects platform-owned
+   bindings data-driven from `app.capabilityGrants` (`ASSETS`, `DB` → D1
+   database id, `AI` → gatekeeper service binding with `props: { appId }`); the
+   tenant cannot add bindings or choose resource ids.
 6. Purge the route-resolution cache via `AppDirectoryEntrypoint` (ADR-0006) so
    the next request resolves the new WFP script name.
 7. Record an `active` (or `failed`) production `Deployment`.
@@ -181,27 +253,44 @@ Account-mutating work is behind ports that resolve to a deterministic stub for
 Node tests / smoke / unconfigured local dev, and to the live Cloudflare adapter
 only when live WFP config + `CONTROL_PLANE_API_TOKEN` are present.
 
-| Seam                | Port / module                         | Stub (test/dev)        | Live                          |
-| ------------------- | ------------------------------------- | ---------------------- | ----------------------------- |
-| Build execution     | `build-runner/`                       | `stub-build-runner`    | `sandbox-build-runner` (Sandbox) |
-| Built-output store  | `built-artifacts/`                    | in-memory              | R2                            |
-| D1 provisioning     | `orchestrator/provisioners/d1.ts`     | deterministic fake id  | D1 create REST                |
-| AI provisioning     | `orchestrator/provisioners/ai-gateway.ts` | no-op stub          | Gatekeeper `initQuota` RPC    |
-| Migrations (deploy) | `orchestrator/apply-migrations.ts`    | no-op                  | D1 query REST (run-once)      |
-| Deploy              | `deploy/`                             | local deploy shim      | WFP worker/assets deployer    |
+All paths below are relative to `apps/control-plane/src/`.
+
+| Seam                | Port / module                        | Stub (test/dev)       | Live                             |
+| ------------------- | ------------------------------------ | --------------------- | -------------------------------- |
+| Build execution     | `platforms/build-runner/`            | `stub-build-runner`   | `sandbox-build-runner` (Sandbox) |
+| Built-output store  | `platforms/artifact-store.ts`        | in-memory             | R2                               |
+| D1 provisioning     | `platforms/d1-provisioner.ts`        | deterministic fake id | D1 create REST                   |
+| AI provisioning     | `platforms/ai-gateway.ts`            | no-op stub            | Gatekeeper `initQuota` RPC       |
+| Migrations (deploy) | `platforms/apply-migrations.ts`      | no-op                 | D1 query REST (run-once)         |
+| Deploy              | `platforms/deploy/`                  | `stub-deployer`       | `wfp-deployer` (`wfp-assets`) / `wfp-worker-deployer` (`wfp-worker`) |
 
 The worker-app preview runtime gate runs only in the Sandbox adapter; the stub
 runner returns deterministic success, so Node tests/smoke never invoke wrangler.
 
 ## Code map
 
-- `builds/build-phase.ts` — stage driver, artifact-contract check, archive.
+Relative to `apps/control-plane/src/`:
+
+- `builds/canonical-build-workflow.ts` — per-stage Workflow `step.do` orchestration.
+- `builds/build-phase.ts` — step helpers (checkout+install, build, publish,
+  contract, serve-preview, store-artifact), thin `executeBuild` composition.
 - `builds/source-selection.ts` — baseline vs artifacts-checkout; carries
   `editablePaths`.
-- `build-runner/build-runner.ts` — the `BuildRunner` port and stage vocabulary.
-- `build-runner/sandbox-build-runner.ts` — Sandbox adapter: checkout, overlay,
-  build, preview (incl. worker-app `wrangler dev` gate).
+- `platforms/build-runner/build-runner.ts` — hybrid `BuildRunner` port
+  (`checkoutAndInstall` / `build` / `publishArtifact` / `servePreview` /
+  `readArtifactArchive` / `cleanup`, plus thin `run()` composition) and stage vocabulary.
+- `platforms/build-runner/sandbox-build-runner.ts` — Sandbox adapter: checkout,
+  overlay, build, preview (incl. worker-app `wrangler dev` gate).
+- `platforms/build-runner/preview-server.ts` — preview shape detection and the
+  worker-app preview wrangler config.
 - `builds/promotion-phase.ts` — policy, AppVersion, provision/migrate, deploy.
-- `orchestrator/provisioners/d1.ts`, `orchestrator/provisioners/ai-gateway.ts` — capability provisioners.
-- `orchestrator/apply-migrations.ts` — D1 migration seam.
-- `deploy/wfp-worker-deployer.ts` — WFP publish + binding injection.
+- `platforms/app-capabilities.ts` — capability registry (provision, binding,
+  follow-up) consumed by promotion.
+- `platforms/d1-provisioner.ts`, `platforms/ai-gateway.ts` — capability
+  provisioners.
+- `platforms/apply-migrations.ts` — D1 migration seam.
+- `platforms/deploy/deployer.ts` — `Deployer` port and the `DeployerForTarget`
+  resolver promotion uses to pick an adapter.
+- `platforms/deploy/wfp-worker-deployer.ts` — WFP module-Worker publish +
+  binding injection (`wfp-worker`).
+- `platforms/deploy/wfp-deployer.ts` — WFP assets-only publish (`wfp-assets`).

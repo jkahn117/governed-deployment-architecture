@@ -1,3 +1,5 @@
+import type { AppArchiveCleanup } from "@gda/contracts";
+
 /**
  * Dashboard app summary model.
  *
@@ -15,6 +17,9 @@ export type DashboardAppSummary = {
   slug: string;
   name: string;
   publicUrl: string;
+  status: "active" | "archived";
+  archivedAt?: string;
+  archiveCleanup?: AppArchiveCleanup;
 };
 
 // Optional local fallback data for isolated UI experiments. Runtime dashboard
@@ -25,12 +30,14 @@ const MOCK_APPS: DashboardAppSummary[] = [
     slug: "customer-demo",
     name: "Customer Demo",
     publicUrl: "https://apps.gda.local/apps/customer-demo/",
+    status: "active",
   },
   {
     id: "app-marketing-site",
     slug: "marketing-site",
     name: "Marketing Site",
     publicUrl: "https://apps.gda.local/apps/marketing-site/",
+    status: "active",
   },
 ];
 

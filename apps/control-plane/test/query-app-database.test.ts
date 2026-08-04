@@ -1,8 +1,9 @@
 import type { App } from "@gda/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { createInMemoryControlPlaneRepository } from "../src/persistence/repository.js";
+import { createInMemoryControlPlaneRepository } from "../src/platforms/repository/repository.js";
 import { queryAppDatabase } from "../src/apps/query-app-database.js";
+import { compose } from "../src/compose.js";
 import type { CallerContext } from "../src/identity.js";
 
 const caller: CallerContext = { tenantId: "tenant-1", actorId: "actor-1" };
@@ -26,6 +27,7 @@ function workerApp(overrides: Partial<App> = {}): App {
     templateId: "worker-app-starter",
     templateVersionId: "worker-app-starter@0.1.0",
     platformHostname: "catalog.apps.gda.local",
+    status: "active",
     capabilityGrants: [
       { capability: "d1", resourceRef: "db-uuid-123", status: "enabled", grantedAt: "2026-06-15T00:00:00.000Z" },
     ],
@@ -54,7 +56,7 @@ describe("queryAppDatabase", () => {
       repository,
       caller,
       request: { appId: "app-1", sql: "select 1;" },
-      env: liveEnv,
+      services: (await compose(liveEnv))!,
     });
 
     expect(result.status).toBe(404);
@@ -68,7 +70,7 @@ describe("queryAppDatabase", () => {
       repository,
       caller,
       request: { appId: "app-1", sql: "select 1;" },
-      env: liveEnv,
+      services: (await compose(liveEnv))!,
     });
 
     expect(result.status).toBe(409);
@@ -82,7 +84,7 @@ describe("queryAppDatabase", () => {
       repository,
       caller,
       request: { appId: "app-1", sql: "select 1;" },
-      env: {},
+      services: (await compose({}))!,
     });
 
     expect(result.status).toBe(503);
@@ -108,7 +110,7 @@ describe("queryAppDatabase", () => {
       repository,
       caller,
       request: { appId: "app-1", sql: "select * from products;" },
-      env: liveEnv,
+      services: (await compose(liveEnv))!,
     });
 
     expect(result.status).toBe(200);
@@ -132,7 +134,7 @@ describe("queryAppDatabase", () => {
       repository,
       caller,
       request: { appId: "app-1", sql: "drop table products;" },
-      env: liveEnv,
+      services: (await compose(liveEnv))!,
     });
 
     expect(result.status).toBe(403);
@@ -163,7 +165,7 @@ describe("queryAppDatabase", () => {
       repository,
       caller,
       request: { appId: "app-1", sql: "delete from products;" },
-      env: liveEnv,
+      services: (await compose(liveEnv))!,
     });
 
     expect(broadDelete.status).toBe(403);
@@ -173,7 +175,7 @@ describe("queryAppDatabase", () => {
       repository,
       caller,
       request: { appId: "app-1", sql: "delete from products where id = 1;" },
-      env: liveEnv,
+      services: (await compose(liveEnv))!,
     });
 
     expect(scopedDelete.status).toBe(200);
