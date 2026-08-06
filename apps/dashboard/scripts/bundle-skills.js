@@ -1,8 +1,9 @@
 import { readdir, readFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+
 import JSZip from "jszip";
-import { mkdir, writeFile } from "node:fs/promises";
 
 // Bundles the project skill files and opencode.json into a single zip archive
 // that extracts as a ready-to-use `gda-app/` project folder. The folder
@@ -82,10 +83,7 @@ async function main() {
   const zip = new JSZip();
 
   // Add the MCP server config so users have everything on first extract.
-  zip.file(
-    `${ZIP_ROOT}/opencode.json`,
-    JSON.stringify(opencodeConfig, null, 2) + "\n",
-  );
+  zip.file(`${ZIP_ROOT}/opencode.json`, JSON.stringify(opencodeConfig, null, 2) + "\n");
 
   // Project-level instructions are loaded by coding agents before optional
   // skills, so they make starter selection the default behavior for users.

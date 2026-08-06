@@ -40,7 +40,7 @@ resolved once, at the request boundary, by the auth middleware mounted on every
   against the team's JWKS (checking issuer and audience) and derives identity from
   the verified claims. Missing or invalid tokens are rejected before any service
   runs.
-- **Dev mode (local/test/smoke):** local tooling explicitly sets
+- **Dev mode (local/test):** local tooling explicitly sets
   `ENABLE_DEV_IDENTITY=true`; identity then comes from `x-gda-tenant-id` /
   `x-gda-actor-id` headers, defaulting to a fixed prototype identity. Other
   missing or incomplete identity configuration fails closed.
@@ -49,7 +49,7 @@ Prototype assumption: a **1:1 relationship between a human user and a tenant**, 
 a verified user subject deterministically yields both the tenant and actor id.
 Consequently, request contracts in `@gda/contracts` do **not** include
 `tenantId`/`actorId` fields. Two callers reuse this seam without re-asserting
-identity: the **MCP** adapter forwards the caller's Access or development headers onto its internal API calls. The Artifacts push **queue consumer** has no human caller, so it mints a system caller and invokes the orchestrator service directly (off the network).
+identity: the **MCP** adapter forwards the caller's Access or development headers onto its internal API calls. The direct Artifacts Workflow trigger has no human caller, so build intake attributes the event to a stable system actor.
 
 ## Request Flow
 
@@ -103,13 +103,13 @@ Policy functions return decisions only. They do not perform side effects.
 
 ### Artifacts Push Event
 
-- Queue consumer receives an Artifacts `pushed` event.
+- A namespace-wide Artifacts trigger starts the canonical Workflow directly.
 - Ignore non-deploy-branch refs before creating build records.
 - Load the app, template, template version, quota limits, and source usage.
 - Call `evaluateSourceChangePolicy` with changed paths and repository size when
   that metadata is available.
-- On allow, create the `BuildAttempt`, resolve the build session, and start the
-  Workflow.
+- On allow, atomically claim the canonical `BuildAttempt` for the running Workflow
+  instance and resolve the build session.
 
 ### Build Promotion
 

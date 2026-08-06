@@ -2,8 +2,8 @@
   "name": "@gda/operations",
   "version": "0.1.0",
   "private": true,
-  "type": "module",
   "description": "Shared, pure catalog of governed control-plane operations: ids, request/response contracts, caller-exposure policy, and per-surface (MCP) presentation. Worker-free so the CLI, MCP adapter, and dashboard client can import it without depending on the control-plane app.",
+  "type": "module",
   "types": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts"

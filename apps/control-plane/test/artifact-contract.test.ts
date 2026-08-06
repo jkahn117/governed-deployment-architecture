@@ -1,8 +1,5 @@
 import type { ArtifactContract } from "@gda/contracts";
-import {
-  evaluateArtifactContract,
-  staticAppStarterTemplateVersion,
-} from "@gda/template-registry";
+import { evaluateArtifactContract, staticAppStarterTemplateVersion } from "@gda/template-registry";
 import { describe, expect, it } from "vitest";
 
 /**

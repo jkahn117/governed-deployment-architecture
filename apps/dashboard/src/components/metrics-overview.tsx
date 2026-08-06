@@ -2,8 +2,8 @@ import { Activity, BarChart3, Eye, Gauge, TriangleAlert } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
-import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { Card } from "@/components/ui/card";
 import type { MetricsOverviewResult } from "@/lib/metrics-types";
 
 // Observability metrics surface, shared by the app list (platform scope) and the
@@ -94,7 +94,7 @@ export function MetricsOverview({
         {action !== undefined ? (
           <div className="ml-auto flex items-center gap-2">{action}</div>
         ) : (
-          <Badge variant="outline" className="ml-auto text-muted-foreground">
+          <Badge variant="outline" className="text-muted-foreground ml-auto">
             {badgeLabel}
           </Badge>
         )}
@@ -103,12 +103,10 @@ export function MetricsOverview({
         {METRIC_TILES.map((tile) => (
           <Card key={tile.key} className="gap-0 px-4 py-4">
             <div className="flex items-start justify-between gap-2">
-              <span className="text-muted-foreground text-xs font-medium uppercase tracking-wide">
+              <span className="text-muted-foreground text-xs font-medium tracking-wide uppercase">
                 {tile.label}
               </span>
-              <span
-                className={`flex size-9 items-center justify-center rounded-lg ${tile.accent}`}
-              >
+              <span className={`flex size-9 items-center justify-center rounded-lg ${tile.accent}`}>
                 <tile.icon className="size-4" />
               </span>
             </div>

@@ -1,9 +1,15 @@
+import type { WfpDeployedConfig } from "@gda/contracts";
+
 import type { ArtifactArchive, ArtifactStore } from "../artifact-store.js";
 import { readTarGzipArtifactArchive } from "./artifact-archive-reader.js";
-import { sanitizeWfpDeployedConfig, type Deployer, type DeployInput, type DeployResult } from "./deployer.js";
-import type { WfpDeployedConfig } from "@gda/contracts";
-import { publishWfpAssets } from "./wfp-assets.js";
+import {
+  sanitizeWfpDeployedConfig,
+  type Deployer,
+  type DeployInput,
+  type DeployResult,
+} from "./deployer.js";
 import { createSubdomainAppUrl, createWfpScriptName, createWfpWorkerTags } from "./identities.js";
+import { publishWfpAssets } from "./wfp-assets.js";
 
 export type WfpAssetFile = {
   path: string;
@@ -19,7 +25,11 @@ export type WfpWorkerMetadata = {
   assets: {
     jwt: string;
     config?: {
-      html_handling?: "auto-trailing-slash" | "force-trailing-slash" | "drop-trailing-slash" | "none";
+      html_handling?:
+        | "auto-trailing-slash"
+        | "force-trailing-slash"
+        | "drop-trailing-slash"
+        | "none";
       not_found_handling?: "single-page-application" | "404-page" | "none";
     };
   };
@@ -149,7 +159,10 @@ export function createWfpDeployer(options: WfpDeployerOptions): Deployer {
 
       return {
         status: "succeeded",
-        url: createSubdomainAppUrl({ routerBaseUrl: options.routerBaseUrl, appSlug: input.appSlug }),
+        url: createSubdomainAppUrl({
+          routerBaseUrl: options.routerBaseUrl,
+          appSlug: input.appSlug,
+        }),
         scriptName,
         durationMs: Date.now() - startedAt,
         wfpDeployedConfig,

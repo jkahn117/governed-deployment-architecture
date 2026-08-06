@@ -50,7 +50,7 @@ export type DeleteAppArchivesResult = {
 /**
  * Storage port for built artifact archives.
  *
- * The BuildRunner owns execution only; this port owns durable bytes. R2 backs it
+ * CI runners own execution only; this port owns durable bytes. R2 backs it
  * in Workers, while tests/smoke use an in-memory implementation.
  */
 export interface ArtifactStore {
@@ -96,14 +96,19 @@ export function createR2ArtifactStore(
 ): ArtifactStore & ArtifactArchiveDeleter {
   return {
     async put(input) {
-      await bucket.put(artifactArchiveKey(input.appId, input.artifactIdentity), input.archive.bytes, {
-        httpMetadata: { contentType: input.archive.contentType },
-      });
+      await bucket.put(
+        artifactArchiveKey(input.appId, input.artifactIdentity),
+        input.archive.bytes,
+        {
+          httpMetadata: { contentType: input.archive.contentType },
+        },
+      );
     },
 
     async get(input) {
-      const object = await bucket.get(artifactArchiveKey(input.appId, input.artifactIdentity))
-        ?? await bucket.get(legacyArtifactArchiveKey(input.artifactIdentity.manifestHash));
+      const object =
+        (await bucket.get(artifactArchiveKey(input.appId, input.artifactIdentity))) ??
+        (await bucket.get(legacyArtifactArchiveKey(input.artifactIdentity.manifestHash)));
 
       if (object === null) {
         return undefined;
@@ -117,9 +122,10 @@ export function createR2ArtifactStore(
 
     async deleteAppArchives(input) {
       const prefix = artifactArchivePrefix(input.appId);
-      const retainedKey = input.retainManifestHash === undefined
-        ? undefined
-        : `${prefix}${encodeURIComponent(input.retainManifestHash)}.tar.gz`;
+      const retainedKey =
+        input.retainManifestHash === undefined
+          ? undefined
+          : `${prefix}${encodeURIComponent(input.retainManifestHash)}.tar.gz`;
       const keysToDelete: string[] = [];
       let cursor: string | undefined;
 
@@ -130,9 +136,7 @@ export function createR2ArtifactStore(
         });
 
         keysToDelete.push(
-          ...page.objects
-            .map((object) => object.key)
-            .filter((key) => key !== retainedKey),
+          ...page.objects.map((object) => object.key).filter((key) => key !== retainedKey),
         );
 
         if (page.truncated && page.cursor === undefined) {
@@ -158,20 +162,23 @@ export function createR2ArtifactStore(
   };
 }
 
-// --- In-memory stub ---
+// --- In-memory test double ---
 
 /**
- * In-memory ArtifactStore for Node tests, smoke, and binding-absent prototype dev.
+ * In-memory ArtifactStore for Node tests.
  *
- * SHIM(artifact-store-memory): this proves the dist archive handoff without an R2
- * bucket. It is isolate-local and should be replaced by R2 for real Worker runs.
+ * Isolate-local. Not suitable for Worker runs — use `createArtifactStore(bucket)`
+ * with the ARTIFACT_ARCHIVES R2 binding.
  */
 export function createInMemoryArtifactStore(): ArtifactStore {
   const archives = new Map<string, ArtifactArchive>();
 
   return {
     async put(input) {
-      archives.set(artifactArchiveKey(input.appId, input.artifactIdentity), cloneArchive(input.archive));
+      archives.set(
+        artifactArchiveKey(input.appId, input.artifactIdentity),
+        cloneArchive(input.archive),
+      );
     },
 
     async get(input) {
@@ -190,27 +197,13 @@ function cloneArchive(archive: ArtifactArchive): ArtifactArchive {
   };
 }
 
-// --- Environment resolver ---
-
-// Singleton fallback keeps the build and promotion phases connected in the same
-// local isolate when no R2 bucket binding is configured.
-const inMemoryArtifactStore = createInMemoryArtifactStore();
-
-// R2 bucket binding for built artifact archives, optional until wrangler config
-// explicitly provisions it for the prototype environment.
 export type ArtifactArchiveBucket = Pick<R2Bucket, "delete" | "get" | "list" | "put">;
 
 /**
- * Selects the ArtifactStore for the current environment.
- *
- * R2 is the durable prototype path. The in-memory fallback is for Node tests,
- * smoke, and binding-absent local exploration only. Receives the resolved R2
- * bucket directly (compose.ts reads the binding); no env access here.
+ * Returns the R2-backed ArtifactStore when the bucket binding is present.
+ * Falls back to an in-memory store for tests and unconfigured local dev.
+ * Receives the resolved R2 bucket directly from compose.ts; no env access here.
  */
 export function createArtifactStore(bucket?: ArtifactArchiveBucket): ArtifactStore {
-  if (bucket !== undefined) {
-    return createR2ArtifactStore(bucket);
-  }
-
-  return inMemoryArtifactStore;
+  return bucket !== undefined ? createR2ArtifactStore(bucket) : createInMemoryArtifactStore();
 }

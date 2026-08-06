@@ -1,10 +1,11 @@
-import { describe, expect, it } from "vitest";
 import type { BuildAttempt, BuildProgressEvent, BuildSession } from "@gda/contracts";
-import type { BuildSessionObjectStub } from "../src/bindings.js";
+import { describe, expect, it } from "vitest";
+
 import {
   createBuildAttemptTransitionEventId,
   persistBuildAttemptTransition,
 } from "../src/builds/build-attempt-transition.js";
+import type { BuildSessionObjectStub } from "../src/compose.js";
 import {
   createInMemoryControlPlaneRepository,
   type ControlPlaneRepository,
@@ -62,17 +63,18 @@ describe("build attempt transition persistence", () => {
       },
     };
     const sessionObject = createSessionObject(trace);
-    const transition = () => persistBuildAttemptTransition({
-      repository,
-      sessionObject,
-      transition: "running",
-      buildAttempt,
-      buildSession,
-      createEvent: ({ id, sequence }) => {
-        eventIds.push(id);
-        return createRunningEvent(id, sequence);
-      },
-    });
+    const transition = () =>
+      persistBuildAttemptTransition({
+        repository,
+        sessionObject,
+        transition: "running",
+        buildAttempt,
+        buildSession,
+        createEvent: ({ id, sequence }) => {
+          eventIds.push(id);
+          return createRunningEvent(id, sequence);
+        },
+      });
 
     await expect(transition()).rejects.toThrow("durable event write failed");
     expect(trace).toEqual(["durable:attempt", "durable:session", "durable:event"]);
@@ -106,23 +108,22 @@ describe("build attempt transition persistence", () => {
         throw new Error("transient event refresh failed");
       }
     });
-    const transition = (attempt: BuildAttempt = buildAttempt) => persistBuildAttemptTransition({
-      repository,
-      sessionObject: failingSessionObject,
-      transition: "running",
-      buildAttempt: attempt,
-      buildSession,
-      createEvent: ({ id, sequence }) => {
-        createEventCalls += 1;
-        return createRunningEvent(id, sequence);
-      },
-    });
+    const transition = (attempt: BuildAttempt = buildAttempt) =>
+      persistBuildAttemptTransition({
+        repository,
+        sessionObject: failingSessionObject,
+        transition: "running",
+        buildAttempt: attempt,
+        buildSession,
+        createEvent: ({ id, sequence }) => {
+          createEventCalls += 1;
+          return createRunningEvent(id, sequence);
+        },
+      });
 
     await expect(transition()).rejects.toThrow("transient event refresh failed");
     const [durableEvent] = await repository.listBuildProgressEvents(buildAttempt.id);
-    expect(durableEvent?.id).toBe(
-      createBuildAttemptTransitionEventId(buildAttempt.id, "running"),
-    );
+    expect(durableEvent?.id).toBe(createBuildAttemptTransitionEventId(buildAttempt.id, "running"));
 
     await expect(transition({ ...buildAttempt, status: "queued" })).resolves.toEqual(durableEvent);
     expect(createEventCalls).toBe(1);
@@ -144,10 +145,7 @@ describe("build attempt transition persistence", () => {
 });
 
 // Minimal generated-stub-shaped adapter used to expose refresh ordering in tests.
-function createSessionObject(
-  trace: string[],
-  beforeAppend?: () => void,
-): BuildSessionObjectStub {
+function createSessionObject(trace: string[], beforeAppend?: () => void): BuildSessionObjectStub {
   return {
     async setBuildAttempt() {
       trace.push("transient:attempt");

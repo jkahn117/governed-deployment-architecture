@@ -31,7 +31,12 @@ function main(): void {
   const gitlabPublicCommit = revParse("refs/remotes/gitlab/public-main");
   const localPublicCommit = tryRevParse("refs/heads/public-main");
   const mainTree = revParse(`${mainCommit}^{tree}`);
-  const publicBaseCommit = resolvePublicBase(githubPublicCommit, gitlabPublicCommit, localPublicCommit, mainTree);
+  const publicBaseCommit = resolvePublicBase(
+    githubPublicCommit,
+    gitlabPublicCommit,
+    localPublicCommit,
+    mainTree,
+  );
   assertSafePublicHistory(publicBaseCommit, mainCommit);
   const publicTree = revParse(`${publicBaseCommit}^{tree}`);
   const needsInternalPush = mainCommit !== gitlabMainCommit;
@@ -98,7 +103,11 @@ function resolvePublicBase(
   mainTree: string,
 ): string {
   if (githubCommit === gitlabCommit) {
-    if (localCommit === undefined || localCommit === githubCommit || isAncestor(localCommit, githubCommit)) {
+    if (
+      localCommit === undefined ||
+      localCommit === githubCommit ||
+      isAncestor(localCommit, githubCommit)
+    ) {
       return githubCommit;
     }
 
@@ -116,17 +125,24 @@ function resolvePublicBase(
     return localCommit;
   }
 
-  throw new Error("Public branches disagree; reconcile github/main, gitlab/public-main, and local public-main first");
+  throw new Error(
+    "Public branches disagree; reconcile github/main, gitlab/public-main, and local public-main first",
+  );
 }
 
 /** Ensures a retry uses only the direct snapshot commit created before a failed push. */
-function isRecoverableSnapshot(remoteCommit: string, localCommit: string | undefined, mainTree: string): boolean {
+function isRecoverableSnapshot(
+  remoteCommit: string,
+  localCommit: string | undefined,
+  mainTree: string,
+): boolean {
   if (localCommit === undefined) {
     return false;
   }
 
   return (
-    runGit(["rev-list", "--parents", "-n", "1", localCommit]) === `${localCommit} ${remoteCommit}` &&
+    runGit(["rev-list", "--parents", "-n", "1", localCommit]) ===
+      `${localCommit} ${remoteCommit}` &&
     revParse(`${localCommit}^{tree}`) === mainTree &&
     runGit(["log", "-1", "--format=%s", localCommit]) === "chore: update public snapshot"
   );
@@ -135,11 +151,15 @@ function isRecoverableSnapshot(remoteCommit: string, localCommit: string | undef
 /** Prevents a public snapshot commit from making internal main history reachable. */
 function assertSafePublicHistory(publicCommit: string, mainCommit: string): void {
   if (runGit(["rev-list", "--min-parents=2", publicCommit]) !== "") {
-    throw new Error("Public history contains a merge commit; refusing to risk exposing another history");
+    throw new Error(
+      "Public history contains a merge commit; refusing to risk exposing another history",
+    );
   }
 
   if (hasCommonAncestor(publicCommit, mainCommit)) {
-    throw new Error("Public and internal histories share ancestry; refusing to publish private history");
+    throw new Error(
+      "Public and internal histories share ancestry; refusing to publish private history",
+    );
   }
 }
 
@@ -241,7 +261,9 @@ function spawnGit(gitArgs: string[], input?: string): SpawnSyncReturns<string> {
 }
 
 function gitFailure(gitArgs: string[], result: SpawnSyncReturns<string>): Error {
-  return new Error(result.stderr?.trim() || `git ${gitArgs.join(" ")} failed with status ${String(result.status)}`);
+  return new Error(
+    result.stderr?.trim() || `git ${gitArgs.join(" ")} failed with status ${String(result.status)}`,
+  );
 }
 
 function usage(): void {

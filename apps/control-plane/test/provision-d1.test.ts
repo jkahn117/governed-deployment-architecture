@@ -87,8 +87,7 @@ describe("CloudflareD1Deprovisioner", () => {
       fetcher: createJsonFetch([], [{ success: false }], { status: 404 }),
     });
 
-    await expect(deprovisioner.deprovision({ databaseId: "db-uuid-123" }))
-      .resolves.toBeUndefined();
+    await expect(deprovisioner.deprovision({ databaseId: "db-uuid-123" })).resolves.toBeUndefined();
   });
 });
 

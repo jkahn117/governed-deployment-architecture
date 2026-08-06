@@ -1,5 +1,6 @@
 import type { App } from "@gda/contracts";
 import { describe, expect, it } from "vitest";
+
 import { resolveAppRoute, resolveAppRouteFetch } from "../src/apps/app-directory.js";
 import { createInMemoryControlPlaneRepository } from "../src/platforms/repository/repository.js";
 

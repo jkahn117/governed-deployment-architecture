@@ -1,14 +1,11 @@
+import { isRecord } from "../../lib.js";
 import type {
   WfpClient,
   WfpCreateAssetUploadSessionInput,
   WfpUploadAssetBucketInput,
   WfpUpdateUserWorkerInput,
 } from "./wfp-deployer.js";
-import type {
-  WfpWorkerClient,
-  WfpUpdateUserWorkerModuleInput,
-} from "./wfp-worker-deployer.js";
-import { isRecord } from "../../lib.js";
+import type { WfpWorkerClient, WfpUpdateUserWorkerModuleInput } from "./wfp-worker-deployer.js";
 
 type Fetcher = typeof fetch;
 
@@ -67,11 +64,7 @@ export function createCloudflareWfpClient(
       const formData = new FormData();
 
       for (const file of input.files) {
-        formData.append(
-          file.hash,
-          new Blob([file.base64], { type: file.contentType }),
-          file.hash,
-        );
+        formData.append(file.hash, new Blob([file.base64], { type: file.contentType }), file.hash);
       }
 
       const response = await fetchJson(fetcher, {
@@ -154,15 +147,19 @@ export function createCloudflareWfpClient(
     },
 
     async deleteUserScript(input: DeleteWfpUserScriptInput) {
-      await fetchJson(fetcher, {
-        url: `${baseUrl}/dispatch/namespaces/${encodeURIComponent(
-          input.namespace,
-        )}/scripts/${encodeURIComponent(input.scriptName)}`,
-        init: {
-          method: "DELETE",
-          headers: { Authorization: `Bearer ${options.apiToken}` },
+      await fetchJson(
+        fetcher,
+        {
+          url: `${baseUrl}/dispatch/namespaces/${encodeURIComponent(
+            input.namespace,
+          )}/scripts/${encodeURIComponent(input.scriptName)}`,
+          init: {
+            method: "DELETE",
+            headers: { Authorization: `Bearer ${options.apiToken}` },
+          },
         },
-      }, true);
+        true,
+      );
     },
   };
 }
@@ -178,7 +175,7 @@ async function fetchJson(
     return undefined;
   }
 
-  const body = await response.json().catch(() => undefined) as unknown;
+  const body = (await response.json().catch(() => undefined)) as unknown;
 
   if (!response.ok || !isRecord(body) || body["success"] !== true) {
     const responseDetails = describeCloudflareFailure(body);

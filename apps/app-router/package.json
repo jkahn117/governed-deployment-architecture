@@ -2,8 +2,8 @@
   "name": "@gda/app-router",
   "version": "0.1.0",
   "private": true,
-  "type": "module",
   "description": "Prototype router for deployed governed apps in Workers for Platforms.",
+  "type": "module",
   "scripts": {
     "build": "tsc --noEmit",
     "dev": "wrangler dev -c wrangler.example.jsonc --local --port 8789",

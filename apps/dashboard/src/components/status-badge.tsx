@@ -30,26 +30,14 @@ const BUILD_SESSION_VARIANTS: Record<BuildSession["status"], BadgeVariant> = {
   expired: "outline",
 };
 
-export function BuildAttemptStatusBadge({
-  status,
-}: {
-  status: BuildAttempt["status"];
-}) {
+export function BuildAttemptStatusBadge({ status }: { status: BuildAttempt["status"] }) {
   return <Badge variant={BUILD_ATTEMPT_VARIANTS[status]}>{status}</Badge>;
 }
 
-export function DeploymentStatusBadge({
-  status,
-}: {
-  status: Deployment["status"];
-}) {
+export function DeploymentStatusBadge({ status }: { status: Deployment["status"] }) {
   return <Badge variant={DEPLOYMENT_VARIANTS[status]}>{status}</Badge>;
 }
 
-export function BuildSessionStatusBadge({
-  status,
-}: {
-  status: BuildSession["status"];
-}) {
+export function BuildSessionStatusBadge({ status }: { status: BuildSession["status"] }) {
   return <Badge variant={BUILD_SESSION_VARIANTS[status]}>{status}</Badge>;
 }

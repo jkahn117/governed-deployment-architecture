@@ -19,7 +19,6 @@ actor_id="${ACTOR_ID:-actor-demo}"
 auth_mode="${AUTH_MODE:-access}"
 approve_build="${APPROVE_BUILD:-false}"
 keep_workdir="false"
-skip_subscription_prompt="false"
 poll_timeout_seconds="${POLL_TIMEOUT_SECONDS:-300}"
 
 usage() {
@@ -42,7 +41,6 @@ Options:
   --actor-id ID               Dev-mode actor id. Default: actor-demo.
   --approve                   Approve preview and wait for active deployment.
   --skip-approve              Stop after preview-ready instead of approving.
-  --skip-subscription-prompt  Do not pause to confirm the repo push subscription.
   --keep-workdir              Keep the temporary Git checkout for inspection.
   --timeout SECONDS           Poll timeout. Default: 300.
   -h, --help                  Show this help.
@@ -90,10 +88,6 @@ while [[ $# -gt 0 ]]; do
       ;;
     --skip-approve)
       approve_build="false"
-      shift
-      ;;
-    --skip-subscription-prompt)
-      skip_subscription_prompt="true"
       shift
       ;;
     --keep-workdir)
@@ -249,41 +243,6 @@ if [[ -z "$artifacts_namespace" || "$artifacts_namespace" == "null" ]]; then
   exit 1
 fi
 
-confirm_artifacts_subscription() {
-  if [[ "$skip_subscription_prompt" == "true" ]]; then
-    return
-  fi
-
-  cat >&2 <<EOF
-
-Before this smoke pushes a commit, confirm the repo-level Artifacts event
-subscription exists. Push events are not replayed for subscriptions created later.
-
-Create or verify this subscription in the Cloudflare dashboard:
-  Queue:      gda-artifacts-push-events
-  Source:     artifacts.repo
-  Event:      pushed
-  Namespace:  $artifacts_namespace
-  Repository: $repository_name
-
-Current Wrangler does not expose artifacts.repo subscriptions yet. This helper
-prints the intended command/dashboard fallback:
-  pnpm --filter @gda/control-plane run ensure:artifacts-push-subscription -- \\
-    --namespace "$artifacts_namespace" \\
-    --repository-name "$repository_name" \\
-    --dry-run
-
-EOF
-
-  if [[ -t 0 ]]; then
-    read -r -p "Press Enter once the subscription exists, or Ctrl-C to stop." _
-  else
-    echo "Non-interactive shell; continuing without confirmation." >&2
-  fi
-}
-
-confirm_artifacts_subscription
-
 workdir="$(mktemp -d -t gda-artifacts-event-smoke.XXXXXX)"
 checkout_dir="$workdir/source"
 
@@ -364,10 +323,7 @@ while true; do
 
   if (( SECONDS >= deadline )); then
     echo "Timed out waiting for a build attempt from the real Artifacts push event." >&2
-    echo "Ensure the repo-level Artifacts push subscription exists:" >&2
-    echo "pnpm --filter @gda/control-plane run ensure:artifacts-push-subscription -- \\" >&2
-    echo "  --namespace \"$artifacts_namespace\" \\" >&2
-    echo "  --repository-name \"$repository_name\"" >&2
+    echo "Ensure the namespace-wide cf.artifacts.repo.pushed Workflow trigger is deployed." >&2
     print_body "$api_body"
     exit 1
   fi

@@ -20,7 +20,7 @@ The platform — not this repo — owns the deploy shape:
   - forbids a leftover `dist/client/` subtree (means shaping did not run)
 - **Editable paths:** `src/` (API + UI) and `migrations/` (schema). Pushes that
   touch anything else are denied by source-change policy.
-- **D1 binding:** the binding *name* `DB` is the contract. The control plane
+- **D1 binding:** the binding _name_ `DB` is the contract. The control plane
   provisions an isolated D1 database per app at first deploy and binds it as
   `DB`; tenant code never chooses or sees the database id.
 

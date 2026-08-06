@@ -1,7 +1,7 @@
 # Build Lifecycle Package
 
 - Pure model of the canonical build lifecycle: record/event factories and the
-  stage state machine for Queue/Workflow-driven builds.
+  stage state machine for Workflow-driven builds.
 - No side effects and no Cloudflare bindings; orchestration lives in the
   control-plane Worker (`apps/control-plane/src/builds/`, with outbound
   adapters under `apps/control-plane/src/platforms/`).

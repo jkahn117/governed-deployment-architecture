@@ -108,11 +108,7 @@ describe("WfpDeployer", () => {
             config: { html_handling: "auto-trailing-slash", not_found_handling: "404-page" },
           },
           bindings: [{ type: "assets", name: "ASSETS" }],
-          tags: [
-            "tenant:tenant-1",
-            "app_id:app-1",
-            "app_name:quiet-panda-1234abcd",
-          ],
+          tags: ["tenant:tenant-1", "app_id:app-1", "app_name:quiet-panda-1234abcd"],
         },
       },
     ]);

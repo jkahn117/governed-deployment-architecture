@@ -1,17 +1,17 @@
 import type { CanonicalBuildWorkflowPayload } from "@gda/build-lifecycle";
 
 import { resolveBuildSession, type Services, type BuildSessionObjectStub } from "../compose.js";
+import type { AppCapabilities } from "../platforms/app-capabilities.js";
 import type { ArtifactStore } from "../platforms/artifact-store.js";
-import type { BuildRunner } from "../platforms/build-runner/build-runner.js";
 import type { DeployerForTarget } from "../platforms/deploy/deployer.js";
 import type { ControlPlaneRepository } from "../platforms/repository/repository.js";
-import type { AppCapabilities } from "../platforms/app-capabilities.js";
 import type { AppRouteCacheInvalidator } from "./types.js";
 
 type BaseWorkflowRuntime = {
   repository: ControlPlaneRepository;
   buildSession: BuildSessionObjectStub;
-  runner: BuildRunner;
+  /** Review-sandbox destroy on terminal failure / approval timeout. */
+  reviewSandboxManager: Services["reviewSandboxManager"];
 };
 
 /** Resolves dependencies shared by Workflow failure/timeout steps. */
@@ -29,8 +29,8 @@ export async function resolveFailureStepRuntime(
 
   return {
     repository: services.repository,
-    runner: services.buildRunner,
     buildSession,
+    reviewSandboxManager: services.reviewSandboxManager,
   };
 }
 
@@ -55,13 +55,15 @@ export async function resolveBuildStepRuntime(
 export async function resolvePromotionStepRuntime(
   services: Services | undefined,
   payload: CanonicalBuildWorkflowPayload,
-): Promise<(
-  BaseWorkflowRuntime & {
-    deployerForTarget: DeployerForTarget;
-    appCapabilities: AppCapabilities;
-    appRouteCacheInvalidator?: AppRouteCacheInvalidator;
-  }
-) | undefined> {
+): Promise<
+  | (BaseWorkflowRuntime & {
+      deployerForTarget: DeployerForTarget;
+      appCapabilities: AppCapabilities;
+      appRouteCacheInvalidator?: AppRouteCacheInvalidator;
+      reviewSandboxManager?: Services["reviewSandboxManager"];
+    })
+  | undefined
+> {
   const runtime = await resolveFailureStepRuntime(services, payload);
 
   if (runtime === undefined || services === undefined) {

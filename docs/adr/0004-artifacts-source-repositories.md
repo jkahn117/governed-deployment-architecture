@@ -2,7 +2,8 @@
 
 ## Status
 
-Accepted.
+Accepted. Delivery mechanism in section 2 is superseded by
+[ADR-0009](0009-direct-artifacts-to-ci-workflow-delivery.md); other decisions remain.
 
 ## Context
 
@@ -11,7 +12,7 @@ placeholders that stood in while it was unavailable. Three seams were shimmed
 (`apps/control-plane/README.md` "Shims to replace"):
 
 1. **Source-repo preparation** (`source-repositories.ts`, `SHIM(artifacts)`)
-   created an *empty* repo (or a deterministic local placeholder). It never
+   created an _empty_ repo (or a deterministic local placeholder). It never
    seeded the selected template, so a model/developer cloning the repo found
    nothing to edit.
 2. **Push delivery** (`enqueue-mock-artifacts-push.ts`, `builds/artifacts-push-queue.ts`,

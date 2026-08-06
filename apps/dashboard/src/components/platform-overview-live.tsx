@@ -1,7 +1,5 @@
 "use client";
 
-import { useState, useTransition } from "react";
-import { GitBranch, Users } from "lucide-react";
 import type {
   BuildAttemptStatus,
   GetPlatformOverviewResponse,
@@ -10,21 +8,14 @@ import type {
   PlatformOverviewHorizon,
   PlatformUserSummary,
 } from "@gda/contracts";
+import { GitBranch, Users } from "lucide-react";
+import { useState, useTransition } from "react";
 
 import { LocalTime } from "@/components/local-time";
 import { MetricsOverview } from "@/components/metrics-overview";
 import { Badge } from "@/components/ui/badge";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import {
-  getPlatformOverviewDataAction,
-  type PlatformOverviewDataResult,
-} from "@/lib/actions";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { getPlatformOverviewDataAction, type PlatformOverviewDataResult } from "@/lib/actions";
 import type { ControlPlaneResult } from "@/lib/control-plane-client";
 import type { MetricsOverviewResult } from "@/lib/metrics-types";
 
@@ -58,6 +49,9 @@ export function PlatformOverviewLive({
       const nextData = await getPlatformOverviewDataAction(nextHorizon);
       setData(nextData);
       setHorizon(nextHorizon);
+      const url = new URL(window.location.href);
+      url.searchParams.set("mt", nextHorizon);
+      window.history.replaceState(null, "", url);
     });
   }
 
@@ -122,8 +116,8 @@ function HorizonButtons({
             onClick={() => onChange(horizon)}
             className={
               horizon === activeHorizon
-                ? "rounded-sm bg-primary px-2 py-1 text-xs font-medium text-primary-foreground disabled:opacity-80"
-                : "rounded-sm px-2 py-1 text-xs font-medium text-muted-foreground hover:text-foreground disabled:opacity-50"
+                ? "bg-primary text-primary-foreground rounded-sm px-2 py-1 text-xs font-medium disabled:opacity-80"
+                : "text-muted-foreground hover:text-foreground rounded-sm px-2 py-1 text-xs font-medium disabled:opacity-50"
             }
           >
             {horizon}
@@ -173,7 +167,7 @@ function BuildsSection({
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-left text-sm">
-                <thead className="text-muted-foreground border-b text-xs uppercase tracking-wide">
+                <thead className="text-muted-foreground border-b text-xs tracking-wide uppercase">
                   <tr>
                     <th className="py-2 pr-4 font-medium">App</th>
                     <th className="py-2 pr-4 font-medium">Source</th>
@@ -187,9 +181,7 @@ function BuildsSection({
                   {builds.map((row) => (
                     <tr key={row.buildAttempt.id}>
                       <td className="py-3 pr-4 align-top">
-                        <div className="font-medium">
-                          {row.app?.name ?? row.buildAttempt.appId}
-                        </div>
+                        <div className="font-medium">{row.app?.name ?? row.buildAttempt.appId}</div>
                         <div className="text-muted-foreground text-xs">
                           {row.app?.slug ?? row.buildAttempt.tenantId}
                         </div>
@@ -203,13 +195,13 @@ function BuildsSection({
                       <td className="py-3 pr-4 align-top">
                         <BuildStatusBadge status={row.buildAttempt.status} />
                       </td>
-                      <td className="py-3 pr-4 align-top text-muted-foreground">
+                      <td className="text-muted-foreground py-3 pr-4 align-top">
                         <LocalTime value={row.buildAttempt.createdAt} />
                       </td>
                       <td className="py-3 pr-4 align-top tabular-nums">
                         {formatDuration(row.durationMs)}
                       </td>
-                      <td className="py-3 align-top text-muted-foreground">
+                      <td className="text-muted-foreground py-3 align-top">
                         {row.buildAttempt.failureMessage ?? "—"}
                       </td>
                     </tr>
@@ -248,7 +240,7 @@ function UsersSection({ users }: { users: PlatformUserSummary[] }) {
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-left text-sm">
-                <thead className="text-muted-foreground border-b text-xs uppercase tracking-wide">
+                <thead className="text-muted-foreground border-b text-xs tracking-wide uppercase">
                   <tr>
                     <th className="py-2 pr-4 font-medium">Email</th>
                     <th className="py-2 pr-4 font-medium">Tenant</th>
@@ -260,15 +252,13 @@ function UsersSection({ users }: { users: PlatformUserSummary[] }) {
                 <tbody className="divide-y">
                   {users.map((user) => (
                     <tr key={user.tenantId}>
-                      <td className="py-3 pr-4 font-medium">
-                        {user.email ?? "—"}
-                      </td>
-                      <td className="py-3 pr-4 font-mono text-xs text-muted-foreground">
+                      <td className="py-3 pr-4 font-medium">{user.email ?? "—"}</td>
+                      <td className="text-muted-foreground py-3 pr-4 font-mono text-xs">
                         {user.tenantId}
                       </td>
                       <td className="py-3 pr-4 tabular-nums">{user.appCount}</td>
                       <td className="py-3 pr-4 tabular-nums">{user.buildCount}</td>
-                      <td className="py-3 text-muted-foreground">
+                      <td className="text-muted-foreground py-3">
                         <LocalTime value={user.lastSeenAt} />
                       </td>
                     </tr>
@@ -286,7 +276,7 @@ function UsersSection({ users }: { users: PlatformUserSummary[] }) {
 function BuildStatCard({ label, value }: { label: string; value: number }) {
   return (
     <Card className="gap-0 px-4 py-4">
-      <span className="text-muted-foreground text-xs font-medium uppercase tracking-wide">
+      <span className="text-muted-foreground text-xs font-medium tracking-wide uppercase">
         {label}
       </span>
       <p className="mt-2 text-2xl font-semibold tabular-nums">

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+
 import { createArtifactsManager } from "../src/platforms/artifacts/artifacts-manager.js";
 
 // Manager seam tests prove binding-native Artifacts operations stay on the
@@ -17,16 +18,20 @@ describe("ArtifactsManager", () => {
     const manager = createArtifactsManager({ binding });
 
     expect(await manager.getRepository("source-repo")).toBe(repository);
-    expect(await manager.forkRepository({
-      sourceRepositoryName: "template-repo",
-      targetRepositoryName: "source-repo",
-      options: { defaultBranchOnly: true },
-    })).toEqual(createResult("source-repo"));
-    expect(await manager.createRepositoryToken({
-      repositoryName: "source-repo",
-      scope: "write" as const,
-      ttlSeconds: 900,
-    })).toMatchObject({ plaintext: "repo-token" });
+    expect(
+      await manager.forkRepository({
+        sourceRepositoryName: "template-repo",
+        targetRepositoryName: "source-repo",
+        options: { defaultBranchOnly: true },
+      }),
+    ).toEqual(createResult("source-repo"));
+    expect(
+      await manager.createRepositoryToken({
+        repositoryName: "source-repo",
+        scope: "write" as const,
+        ttlSeconds: 900,
+      }),
+    ).toMatchObject({ plaintext: "repo-token" });
     expect(await manager.deleteRepository("source-repo")).toBe(true);
 
     expect(binding.get).toHaveBeenCalledWith("source-repo");
@@ -37,43 +42,20 @@ describe("ArtifactsManager", () => {
 
   it("reads repository content through the binding-backed facade", async () => {
     const readCommit = vi.fn(async () => ({ hash: "commit", treeHash: "tree" }));
-    const readTree = vi.fn(async () => [{ name: "index.ts", mode: "100644", hash: "blob", type: "blob" }]);
+    const readTree = vi.fn(async () => [
+      { name: "index.ts", mode: "100644", hash: "blob", type: "blob" },
+    ]);
     const readBlob = vi.fn(async () => new Blob(["contents"]));
     const repository = Object.assign(repositoryHandle(), { readCommit, readTree, readBlob });
     const manager = createArtifactsManager({ binding: artifactsBinding(repository) });
     const content = await manager.getRepositoryContent("source-repo");
 
-    await expect(content.readCommit("commit")).resolves.toEqual({ hash: "commit", treeHash: "tree" });
+    await expect(content.readCommit("commit")).resolves.toEqual({
+      hash: "commit",
+      treeHash: "tree",
+    });
     await expect(content.readTree("tree")).resolves.toHaveLength(1);
     await expect(content.readBlob("blob")).resolves.toBeInstanceOf(Blob);
-  });
-
-  it("composes push-subscription lifecycle without exposing REST configuration", async () => {
-    const ensureArtifactsRepoPushSubscription = vi.fn(async () => undefined);
-    const deleteArtifactsRepoPushSubscription = vi.fn(async () => undefined);
-    const manager = createArtifactsManager({
-      binding: artifactsBinding(repositoryHandle()),
-      pushQueueName: "artifacts-push-events",
-      eventSubscriptions: {
-        ensureArtifactsRepoPushSubscription,
-        deleteArtifactsRepoPushSubscription,
-      },
-    });
-
-    await manager.ensureRepositoryPushSubscription({
-      namespace: "gda",
-      repositoryName: "source-repo",
-    });
-    await manager.deleteRepositoryPushSubscription({ repositoryName: "source-repo" });
-
-    expect(ensureArtifactsRepoPushSubscription).toHaveBeenCalledWith({
-      namespace: "gda",
-      repositoryName: "source-repo",
-      queueName: "artifacts-push-events",
-    });
-    expect(deleteArtifactsRepoPushSubscription).toHaveBeenCalledWith({
-      repositoryName: "source-repo",
-    });
   });
 });
 
@@ -84,7 +66,9 @@ function artifactsBinding(repository: ArtifactsRepo): Artifacts & {
   return {
     create: vi.fn(async (name: string) => createResult(name)),
     get: vi.fn(async () => repository),
-    import: vi.fn(async ({ target }: Parameters<Artifacts["import"]>[0]) => createResult(target.name)),
+    import: vi.fn(async ({ target }: Parameters<Artifacts["import"]>[0]) =>
+      createResult(target.name),
+    ),
     list: vi.fn(async () => ({ repos: [], total: 0 })),
     delete: vi.fn(async () => true),
   };

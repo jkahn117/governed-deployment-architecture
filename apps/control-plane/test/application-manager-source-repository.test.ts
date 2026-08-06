@@ -1,5 +1,6 @@
-import { describe, expect, it, vi } from "vitest";
+import type { App } from "@gda/contracts";
 import { workerAppStarterTemplateId } from "@gda/template-registry";
+import { describe, expect, it } from "vitest";
 
 import {
   getAppDeploymentInstructions,
@@ -7,209 +8,76 @@ import {
 } from "../src/apps/application-manager.js";
 import { compose } from "../src/compose.js";
 import { createInMemoryControlPlaneRepository } from "../src/platforms/repository/repository.js";
-import type { App } from "@gda/contracts";
-
-// Covers the readiness boundary that HTTP-level tests cannot observe: durable
-// coordinates must precede confirmed event wiring, and failed wiring must remain
-// visible and retryable without creating a second repository.
 
 describe("prepareSourceRepository sequencing", () => {
-  it("saves the prepared repository before ensuring the Artifacts subscription, inline", async () => {
-    const originalFetch = globalThis.fetch;
-    const repository = createInMemoryControlPlaneRepository();
-    const appRecord = makeApp();
-    const fetchMock = vi.fn(async () => {
-      const savedApp = await repository.getApp(appRecord.id);
-
-      // The wiring must observe the already-saved source coordinates, proving the
-      // durable write happens before the subscription side effect runs.
-      expect(savedApp?.sourceRepository?.repositoryName).toBe(appRecord.projectName);
-
-      return jsonResponse({
-        success: true,
-        result: [{ queue_id: "queue-123", queue_name: "gda-artifacts-push-events" }],
-      });
-    }) as unknown as typeof fetch;
-    globalThis.fetch = fetchMock;
-
-    try {
-      await repository.saveApp(appRecord);
-
-      const env = {
-        CONTROL_PLANE_ACCOUNT_ID: "account-123",
-        CONTROL_PLANE_API_TOKEN: "token-123",
-        ARTIFACTS_PUSH_QUEUE_NAME: "gda-artifacts-push-events",
-        ARTIFACTS: {
-          async get(_repositoryName: string) {
-            return {
-              async fork(name: string) {
-                return {
-                  id: "repo-forked",
-                  name,
-                  description: null,
-                  remote: `https://acct.artifacts.cloudflare.net/git/gda/${name}.git`,
-                  defaultBranch: "main",
-                  token: "fork-token",
-                  tokenExpiresAt: "2026-06-15T00:15:00.000Z",
-                };
-              },
-              async log() {
-                return { commits: [{ id: "a".repeat(40) }] };
-              },
-            };
-          },
-          async create() {
-            throw new Error("create() must not be called");
-          },
-        },
-      };
-      const services = await compose(env);
-      if (services === undefined) {
-        throw new Error("compose returned undefined");
-      }
-
-      const result = await prepareSourceRepository({
-        repository,
-        caller: { tenantId: appRecord.tenantId, actorId: "actor-1" },
-        request: { appId: appRecord.id },
-        services,
-      });
-
-      expect(result.status).toBe(200);
-      // The subscription wiring is awaited inline, so by the time prepare returns
-      // the account REST calls have already been made (no waitUntil deferral).
-      expect(fetchMock).toHaveBeenCalled();
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
-  });
-
-  it("reports subscription failure as retryable after saving repository coordinates", async () => {
-    const originalFetch = globalThis.fetch;
+  it("reuses durable repository coordinates on prepare retry", async () => {
     const repository = createInMemoryControlPlaneRepository();
     const appRecord = makeApp();
     const artifacts = makeArtifactsBinding();
-    let requestCount = 0;
-    const fetchMock = vi.fn(async () => {
-      requestCount += 1;
-
-      if (requestCount === 1) {
-        return jsonResponse({
-          success: true,
-          result: [{ queue_id: "queue-123", queue_name: "gda-artifacts-push-events" }],
-        });
-      }
-
-      if (requestCount === 2) {
-        return jsonResponse({ success: true, result: [] });
-      }
-
-      return jsonResponse({
-        success: false,
-        errors: [{ code: 1000, message: "subscription unavailable" }],
-      }, 503);
-    }) as unknown as typeof fetch;
-    globalThis.fetch = fetchMock;
-
-    try {
-      await repository.saveApp(appRecord);
-
-      const services = await compose(makeEnvironment(artifacts.binding));
-      if (services === undefined) {
-        throw new Error("compose returned undefined");
-      }
-
-      const result = await prepareSourceRepository({
-        repository,
-        caller: { tenantId: appRecord.tenantId, actorId: "actor-1" },
-        request: { appId: appRecord.id },
-        services,
-      });
-
-      expect(result).toMatchObject({
-        status: 503,
-        body: {
-          error: {
-            message: "source repository Git push wiring failed; retry prepareSourceRepository",
-            retryable: true,
-          },
-        },
-      });
-      expect((await repository.getApp(appRecord.id))?.sourceRepository?.repositoryName).toBe(
-        appRecord.projectName,
-      );
-      const instructionsServices = await compose({});
-      if (instructionsServices === undefined) {
-        throw new Error("compose returned undefined");
-      }
-      const instructions = await getAppDeploymentInstructions({
-        repository,
-        caller: { tenantId: appRecord.tenantId, actorId: "actor-1" },
-        request: { appId: appRecord.id },
-        services: instructionsServices,
-      });
-      expect(instructions.body).toMatchObject({ needsSourceRepositoryPreparation: true });
-      expect(artifacts.forkCalls).toBe(1);
-    } finally {
-      globalThis.fetch = originalFetch;
+    await repository.saveApp(appRecord);
+    const services = await compose(makeEnvironment(artifacts.binding));
+    if (services === undefined) {
+      throw new Error("compose returned undefined");
     }
+    const input = {
+      repository,
+      caller: { tenantId: appRecord.tenantId, actorId: "actor-1" },
+      request: { appId: appRecord.id },
+      services,
+    };
+
+    expect((await prepareSourceRepository(input)).status).toBe(200);
+    expect((await prepareSourceRepository(input)).status).toBe(200);
+    expect(artifacts.forkCalls).toBe(1);
+    expect(artifacts.existingRepositoryReads).toBe(1);
+    expect(
+      (await repository.getApp(appRecord.id))?.sourceRepository?.preparationReadyAt,
+    ).toBeDefined();
   });
 
-  it("reuses durable repository coordinates and completes wiring on retry", async () => {
-    const originalFetch = globalThis.fetch;
+  it("resolves an already-prepared app by durable coordinates without re-forking", async () => {
     const repository = createInMemoryControlPlaneRepository();
+    const preparedAt = "2026-06-15T01:00:00.000Z";
     const appRecord = makeApp();
+    appRecord.sourceRepository = {
+      artifactsNamespace: "gda",
+      repositoryName: "quiet-river-12345678",
+      deployBranch: "main",
+      gitRemoteUrl: "https://acct.artifacts.cloudflare.net/git/gda/quiet-river-12345678.git",
+      lineage: {
+        templateRepositoryName: "template-worker-app-starter",
+        baselineCommitSha: "b".repeat(40),
+      },
+      preparationReadyAt: preparedAt,
+    };
     const artifacts = makeArtifactsBinding();
-    let requestCount = 0;
-    const fetchMock = vi.fn(async () => {
-      requestCount += 1;
-      const requestWithinAttempt = ((requestCount - 1) % 3) + 1;
+    await repository.saveApp(appRecord);
 
-      if (requestWithinAttempt === 1) {
-        return jsonResponse({
-          success: true,
-          result: [{ queue_id: "queue-123", queue_name: "gda-artifacts-push-events" }],
-        });
-      }
-
-      if (requestWithinAttempt === 2) {
-        return jsonResponse({ success: true, result: [] });
-      }
-
-      return requestCount === 3
-        ? jsonResponse({ success: false, errors: [{ message: "temporary failure" }] }, 503)
-        : jsonResponse({ success: true, result: { id: "subscription-123" } });
-    }) as unknown as typeof fetch;
-    globalThis.fetch = fetchMock;
-
-    try {
-      await repository.saveApp(appRecord);
-      const services = await compose(makeEnvironment(artifacts.binding));
-      if (services === undefined) {
-        throw new Error("compose returned undefined");
-      }
-      const input = {
-        repository,
-        caller: { tenantId: appRecord.tenantId, actorId: "actor-1" },
-        request: { appId: appRecord.id },
-        services,
-      };
-
-      expect((await prepareSourceRepository(input)).status).toBe(503);
-      const retryResult = await prepareSourceRepository(input);
-
-      expect(retryResult.status).toBe(200);
-      expect(artifacts.forkCalls).toBe(1);
-      expect(artifacts.existingRepositoryReads).toBe(1);
-      expect((await repository.getApp(appRecord.id))?.sourceRepository?.repositoryName).toBe(
-        appRecord.projectName,
-      );
-      expect(
-        (await repository.getApp(appRecord.id))?.sourceRepository?.preparationReadyAt,
-      ).toBeDefined();
-    } finally {
-      globalThis.fetch = originalFetch;
+    const services = await compose(makeEnvironment(artifacts.binding));
+    if (services === undefined) {
+      throw new Error("compose returned undefined");
     }
+
+    const instructions = await getAppDeploymentInstructions({
+      repository,
+      caller: { tenantId: appRecord.tenantId, actorId: "actor-1" },
+      request: { appId: appRecord.id },
+      services,
+    });
+
+    expect(instructions.status).toBe(200);
+    expect(instructions.body).toMatchObject({
+      needsSourceRepositoryPreparation: false,
+      sourceRepository: {
+        repositoryName: "quiet-river-12345678",
+        preparationReadyAt: preparedAt,
+        lineage: {
+          templateRepositoryName: "template-worker-app-starter",
+          baselineCommitSha: "b".repeat(40),
+        },
+      },
+    });
+    expect(artifacts.forkCalls).toBe(0);
   });
 });
 
@@ -217,7 +85,6 @@ function makeEnvironment(artifacts: Artifacts): Record<string, unknown> {
   return {
     CONTROL_PLANE_ACCOUNT_ID: "account-123",
     CONTROL_PLANE_API_TOKEN: "token-123",
-    ARTIFACTS_PUSH_QUEUE_NAME: "gda-artifacts-push-events",
     ARTIFACTS: artifacts,
   };
 }
@@ -345,11 +212,4 @@ function makeApp(): App {
     createdAt: "2026-06-15T00:00:00.000Z",
     updatedAt: "2026-06-15T00:00:00.000Z",
   };
-}
-
-function jsonResponse(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "content-type": "application/json" },
-  });
 }

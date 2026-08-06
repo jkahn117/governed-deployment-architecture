@@ -1,12 +1,10 @@
-import {
-  type GetAppLogsRequest,
-  getAppLogsResponseSchema,
-} from "@gda/contracts";
+import { type GetAppLogsRequest, getAppLogsResponseSchema } from "@gda/contracts";
+
 import { badGateway, type JsonResult, notFound, serviceUnavailable } from "../api/json.js";
 import type { Services } from "../compose.js";
 import type { CallerContext } from "../identity.js";
-import type { ControlPlaneRepository } from "../platforms/repository/repository.js";
 import { createWfpScriptName } from "../platforms/deploy/identities.js";
+import type { ControlPlaneRepository } from "../platforms/repository/repository.js";
 
 /**
  * getAppLogs: dashboard-only WAE read for per-app log entries.
@@ -74,9 +72,10 @@ function rowToLogEntry(row: WaeRow): { timestamp: string; message: string; level
         ? Number(row.timestampMs)
         : 0;
 
-  const timestamp = Number.isFinite(timestampMs) && timestampMs > 0
-    ? new Date(timestampMs).toISOString()
-    : new Date().toISOString();
+  const timestamp =
+    Number.isFinite(timestampMs) && timestampMs > 0
+      ? new Date(timestampMs).toISOString()
+      : new Date().toISOString();
 
   const message = typeof row.message === "string" ? row.message : String(row.message ?? "");
   const level = typeof row.level === "string" && row.level.length > 0 ? row.level : "log";

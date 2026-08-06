@@ -8,8 +8,13 @@ import type {
   PolicyDecision,
 } from "@gda/contracts";
 import { appSchema } from "@gda/contracts";
+
 import { isRecord } from "../../lib.js";
-import { selectCurrentBuildAttempt, type ControlPlaneRepository } from "./repository.js";
+import {
+  selectCurrentBuildAttempt,
+  type CanonicalBuildSourceClaim,
+  type ControlPlaneRepository,
+} from "./repository.js";
 
 /**
  * SQLite-backed adapter for the {@link ControlPlaneRepository} port.
@@ -40,6 +45,15 @@ function parseRecord<T>(data: string): T {
   return JSON.parse(data) as T;
 }
 
+// Durable Objects SQLite surfaces UNIQUE failures as Error messages containing
+// "UNIQUE constraint failed". Match that shape without depending on error codes.
+function isSqliteUniqueConstraintError(error: unknown): boolean {
+  if (!(error instanceof Error)) {
+    return false;
+  }
+  return /unique constraint failed/i.test(error.message);
+}
+
 // Normalizes persisted App JSON from pre-ADR-0005 rows. Those rows lacked the
 // generalized capabilityGrants array and some worker-app records carried the old
 // d1DatabaseId field; normalize at the storage boundary so API contracts stay strict.
@@ -57,23 +71,30 @@ export function parseStoredAppRecord(data: string): App {
 
   return appSchema.parse({
     ...appCandidate,
-    capabilityGrants: typeof legacyD1DatabaseId === "string" && legacyD1DatabaseId.length > 0
-      ? [
-          ...capabilityGrants,
-          {
-            capability: "d1",
-            resourceRef: legacyD1DatabaseId,
-            status: "enabled",
-            grantedAt: typeof appCandidate["updatedAt"] === "string"
-              ? appCandidate["updatedAt"]
-              : appCandidate["createdAt"],
-          },
-        ]
-      : capabilityGrants,
+    capabilityGrants:
+      typeof legacyD1DatabaseId === "string" && legacyD1DatabaseId.length > 0
+        ? [
+            ...capabilityGrants,
+            {
+              capability: "d1",
+              resourceRef: legacyD1DatabaseId,
+              status: "enabled",
+              grantedAt:
+                typeof appCandidate["updatedAt"] === "string"
+                  ? appCandidate["updatedAt"]
+                  : appCandidate["createdAt"],
+            },
+          ]
+        : capabilityGrants,
   });
 }
 
-export function createSqliteControlPlaneRepository(sql: SqlStorage): ControlPlaneRepository {
+export type SqliteTransactionSync = <T>(closure: () => T) => T;
+
+export function createSqliteControlPlaneRepository(
+  sql: SqlStorage,
+  transactionSync: SqliteTransactionSync,
+): ControlPlaneRepository {
   // Schema is created idempotently so the DO can construct the repository on
   // every isolate start without a separate migration step (prototype).
   sql.exec(`
@@ -91,6 +112,9 @@ export function createSqliteControlPlaneRepository(sql: SqlStorage): ControlPlan
       commit_sha TEXT NOT NULL,
       data TEXT NOT NULL
     );
+    -- One canonical BuildAttempt per pushed source; concurrent intake loses at insert.
+    CREATE UNIQUE INDEX IF NOT EXISTS build_attempts_source_key
+      ON build_attempts (app_id, deploy_branch, commit_sha);
     CREATE TABLE IF NOT EXISTS build_sessions (
       id TEXT PRIMARY KEY,
       data TEXT NOT NULL
@@ -260,8 +284,8 @@ export function createSqliteControlPlaneRepository(sql: SqlStorage): ControlPlan
         .exec<DataRow>("SELECT data FROM deployments WHERE app_id = ?", appId)
         .toArray()
         .map((row) => parseRecord<Deployment>(row.data))
-        .filter((deployment) =>
-          deployment.status === "active" || deployment.status === "rolled-back"
+        .filter(
+          (deployment) => deployment.status === "active" || deployment.status === "rolled-back",
         )
         .sort((left, right) => right.createdAt.localeCompare(left.createdAt))[0];
     },
@@ -276,6 +300,99 @@ export function createSqliteControlPlaneRepository(sql: SqlStorage): ControlPlan
         input.commitSha,
       );
     },
+    async claimCanonicalBuildSource(input) {
+      // Insert-or-recover under UNIQUE(app_id, deploy_branch, commit_sha). A
+      // conflict means another native instance already owns the source key.
+      try {
+        return transactionSync(() => {
+          sql.exec(
+            `INSERT INTO build_attempts (id, app_id, deploy_branch, commit_sha, data)
+             VALUES (?, ?, ?, ?, ?)`,
+            input.buildAttempt.id,
+            input.buildAttempt.appId,
+            input.buildAttempt.sourceIdentity.deployBranch,
+            input.buildAttempt.sourceIdentity.commitSha,
+            JSON.stringify(input.buildAttempt),
+          );
+          sql.exec(
+            `INSERT INTO build_sessions (id, data) VALUES (?, ?)
+             ON CONFLICT(id) DO UPDATE SET data = excluded.data`,
+            input.buildSession.id,
+            JSON.stringify(input.buildSession),
+          );
+          for (const buildEvent of input.buildEvents) {
+            sql.exec(
+              `INSERT INTO build_progress_events (id, build_attempt_id, sequence, data)
+               VALUES (?, ?, ?, ?)
+               ON CONFLICT(id) DO UPDATE SET
+                 build_attempt_id = excluded.build_attempt_id,
+                 sequence = excluded.sequence,
+                 data = excluded.data`,
+              buildEvent.id,
+              buildEvent.buildAttemptId,
+              buildEvent.sequence,
+              JSON.stringify(buildEvent),
+            );
+          }
+
+          return {
+            role: "winner",
+            created: true,
+            buildAttempt: input.buildAttempt,
+            buildSession: input.buildSession,
+            buildEvents: input.buildEvents,
+          } satisfies CanonicalBuildSourceClaim;
+        });
+      } catch (error: unknown) {
+        if (!isSqliteUniqueConstraintError(error)) {
+          throw error;
+        }
+
+        const existing = findOne<BuildAttempt>(
+          "SELECT data FROM build_attempts WHERE app_id = ? AND deploy_branch = ? AND commit_sha = ?",
+          input.buildAttempt.appId,
+          input.buildAttempt.sourceIdentity.deployBranch,
+          input.buildAttempt.sourceIdentity.commitSha,
+        );
+        if (existing === undefined) {
+          throw new Error("source claim conflict without a recoverable BuildAttempt");
+        }
+
+        const buildSessionId = existing.buildSessionId;
+        if (buildSessionId === undefined) {
+          throw new Error(
+            `canonical build ${existing.id} is missing buildSessionId after source claim`,
+          );
+        }
+        const buildSession = findOne<BuildSession>(
+          "SELECT data FROM build_sessions WHERE id = ?",
+          buildSessionId,
+        );
+        if (buildSession === undefined) {
+          throw new Error(
+            `canonical build session ${buildSessionId} is missing after source claim`,
+          );
+        }
+        const buildEvents = sql
+          .exec<DataRow>(
+            "SELECT data FROM build_progress_events WHERE build_attempt_id = ? ORDER BY sequence ASC",
+            existing.id,
+          )
+          .toArray()
+          .map((row) => parseRecord<BuildProgressEvent>(row.data));
+        const sameWinner =
+          existing.workflowInstanceId !== undefined &&
+          existing.workflowInstanceId === input.buildAttempt.workflowInstanceId;
+
+        return {
+          role: sameWinner ? "winner" : "duplicate",
+          created: false,
+          buildAttempt: existing,
+          buildSession,
+          buildEvents,
+        } satisfies CanonicalBuildSourceClaim;
+      }
+    },
     async getCurrentBuildForApp(appId) {
       // Read every attempt for the app and pick the current one in JS so ordering
       // uses the durable `createdAt` timestamp inside the JSON record, not rowid.
@@ -286,10 +403,7 @@ export function createSqliteControlPlaneRepository(sql: SqlStorage): ControlPlan
       return selectCurrentBuildAttempt(attemptsForApp);
     },
     async getBuildAttempt(buildAttemptId) {
-      return findOne<BuildAttempt>(
-        "SELECT data FROM build_attempts WHERE id = ?",
-        buildAttemptId,
-      );
+      return findOne<BuildAttempt>("SELECT data FROM build_attempts WHERE id = ?", buildAttemptId);
     },
     async listBuildAttempts(input) {
       // createdAt lives inside the JSON record, so filter/sort in JS for the
@@ -298,17 +412,15 @@ export function createSqliteControlPlaneRepository(sql: SqlStorage): ControlPlan
         .exec<DataRow>("SELECT data FROM build_attempts")
         .toArray()
         .map((row) => parseRecord<BuildAttempt>(row.data))
-        .filter((buildAttempt) =>
-          input.createdAtOrAfter === undefined
-          || buildAttempt.createdAt >= input.createdAtOrAfter
+        .filter(
+          (buildAttempt) =>
+            input.createdAtOrAfter === undefined ||
+            buildAttempt.createdAt >= input.createdAtOrAfter,
         )
         .sort((left, right) => right.createdAt.localeCompare(left.createdAt));
     },
     async getBuildSession(buildSessionId) {
-      return findOne<BuildSession>(
-        "SELECT data FROM build_sessions WHERE id = ?",
-        buildSessionId,
-      );
+      return findOne<BuildSession>("SELECT data FROM build_sessions WHERE id = ?", buildSessionId);
     },
     async listBuildProgressEvents(buildAttemptId) {
       return sql

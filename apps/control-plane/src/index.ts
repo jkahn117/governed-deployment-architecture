@@ -1,21 +1,20 @@
-import { routeAgentRequest } from "agents";
-import { proxyToSandbox } from "@cloudflare/sandbox";
-import { WorkerEntrypoint, cache } from "cloudflare:workers";
 import type { AppRouteResolutionResponse } from "@gda/contracts";
 import { appSlugSchema } from "@gda/contracts";
+import { routeAgentRequest } from "agents";
+import { WorkerEntrypoint, cache } from "cloudflare:workers";
+
+import { createControlPlaneApp } from "./api/app.js";
 import {
   createAppRouteCacheTag,
   resolveAppRoute,
   resolveAppRouteFetch,
 } from "./apps/app-directory.js";
 import { authorizeBuildSessionAgentRequest } from "./builds/authorize-build-session-agent.js";
-import { createControlPlaneApp } from "./api/app.js";
-import { handleArtifactsPushQueueBatch } from "./builds/artifacts-push-queue.js";
-import { compose } from "./compose.js";
+import { compose, proxySandboxRequest } from "./compose.js";
 
-// Re-export the Sandbox container-backed Durable Object so Wrangler can bind the
-// build runner execution environment declared in wrangler.jsonc.
-export { Sandbox } from "@cloudflare/sandbox";
+// Official CI container Durable Object. Raw Sandbox access is retained only in
+// the review-sandbox adapter; ephemeral runners are owned by @cloudflare/ci.
+export { CiSandbox } from "@cloudflare/ci/worker";
 export { createControlPlaneApp } from "./api/app.js";
 export { createInMemoryControlPlaneRepository } from "./platforms/repository/repository.js";
 export { BuildSessionObject } from "./builds/build-session-object.js";
@@ -28,7 +27,7 @@ export { ControlPlaneStoreObject } from "./platforms/repository/control-plane-st
  * Service-binding RPC entrypoint for app-router route discovery.
  *
  * This named entrypoint keeps the router lookup off the public control-plane
- * HTTP surface while sharing the same durable repository as fetch, queue, and
+ * HTTP surface while sharing the same durable repository as fetch and
  * Workflow handlers. It intentionally exposes only slug -> scriptName resolution.
  */
 export class AppDirectoryEntrypoint extends WorkerEntrypoint<Env> {
@@ -85,7 +84,7 @@ export default {
     // exposePort() (for example, *.preview.example.com) and forwards them directly to
     // the container's port. Returns null for all other requests, so normal
     // routing continues unaffected.
-    const sandboxResponse = await proxyToSandbox(request, env);
+    const sandboxResponse = await proxySandboxRequest(request, env);
     if (sandboxResponse !== null) {
       return sandboxResponse;
     }
@@ -100,18 +99,20 @@ export default {
     // Fall through to app.fetch, whose middleware will also return 503.
     if (services !== undefined) {
       const agentResponse = await routeAgentRequest(request, env, {
-        onBeforeConnect: (agentRequest, agentRoute) => authorizeBuildSessionAgentRequest({
-          request: agentRequest,
-          env,
-          repository: services.repository,
-          agentRoute,
-        }),
-        onBeforeRequest: (agentRequest, agentRoute) => authorizeBuildSessionAgentRequest({
-          request: agentRequest,
-          env,
-          repository: services.repository,
-          agentRoute,
-        }),
+        onBeforeConnect: (agentRequest, agentRoute) =>
+          authorizeBuildSessionAgentRequest({
+            request: agentRequest,
+            env,
+            repository: services.repository,
+            agentRoute,
+          }),
+        onBeforeRequest: (agentRequest, agentRoute) =>
+          authorizeBuildSessionAgentRequest({
+            request: agentRequest,
+            env,
+            repository: services.repository,
+            agentRoute,
+          }),
       });
       if (agentResponse !== null) {
         return agentResponse;
@@ -120,19 +121,4 @@ export default {
 
     return app.fetch(request, env, executionContext);
   },
-  async queue(batch, env): Promise<void> {
-    // Compose services once for the batch; the queue handler receives
-    // Services instead of env so no queue code imports bindings.ts.
-    const services = await compose(env);
-    if (services === undefined) {
-      throw new Error("control plane services could not be resolved for queue batch");
-    }
-
-    // Consumes both real Artifacts push events and the local smoke-test mock shape.
-    await handleArtifactsPushQueueBatch({
-      repository: services.repository,
-      services,
-      messages: batch.messages,
-    });
-  },
-} satisfies ExportedHandler<Env, unknown>;
+} satisfies ExportedHandler<Env>;

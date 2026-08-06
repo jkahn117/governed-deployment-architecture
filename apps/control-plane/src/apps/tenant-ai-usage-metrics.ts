@@ -5,8 +5,9 @@ import {
   type TenantAiUsageSummary,
   getTenantAiUsageMetricsResponseSchema,
 } from "@gda/contracts";
-import type { Services } from "../compose.js";
+
 import { badGateway, type JsonResult, serviceUnavailable } from "../api/json.js";
+import type { Services } from "../compose.js";
 import type { CallerContext } from "../identity.js";
 import type { ControlPlaneRepository } from "../platforms/repository/repository.js";
 
@@ -93,7 +94,10 @@ export async function getTenantAiUsageMetrics(input: {
     return okResponse(horizonConfig.label, ownedApps, []);
   }
 
-  const sql = buildTenantAiUsageSql(ownedApps.map((appRecord) => appRecord.id), horizonConfig.sql);
+  const sql = buildTenantAiUsageSql(
+    ownedApps.map((appRecord) => appRecord.id),
+    horizonConfig.sql,
+  );
   let response: Response;
 
   try {
@@ -179,7 +183,10 @@ function okResponse(windowLabel: string, ownedApps: OwnedApp[], rows: WaeRow[]):
   };
 }
 
-function readUsageRows(ownedApps: OwnedApp[], rows: WaeRow[]): {
+function readUsageRows(
+  ownedApps: OwnedApp[],
+  rows: WaeRow[],
+): {
   summary: MutableUsageSummary;
   byApp: Map<string, MutableUsageSummary>;
   byModel: Map<string, MutableModelUsage>;

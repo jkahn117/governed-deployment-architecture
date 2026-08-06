@@ -1,5 +1,6 @@
 import { type OperationId, operationCatalog } from "@gda/operations";
 import { describe, expect, it, vi } from "vitest";
+
 import { createControlPlaneApp } from "../src/api/app.js";
 import { invokeMcpOperation } from "../src/api/mcp.js";
 
@@ -16,9 +17,7 @@ describe("operation registry", () => {
   it("mounts a POST /operations/<id> route for every catalog entry", () => {
     const app = createControlPlaneApp();
     const mountedPaths = new Set(
-      app.routes
-        .filter((route) => route.method === "POST")
-        .map((route) => route.path),
+      app.routes.filter((route) => route.method === "POST").map((route) => route.path),
     );
 
     for (const id of Object.keys(operationCatalog) as OperationId[]) {
@@ -108,11 +107,7 @@ describe("operation registry", () => {
       expect(response.status).toBe(500);
 
       await expect(
-        invokeMcpOperation(
-          "listApps",
-          {},
-          async () => Response.json({ apps: "not-an-array" }),
-        ),
+        invokeMcpOperation("listApps", {}, async () => Response.json({ apps: "not-an-array" })),
       ).rejects.toThrow();
 
       await expect(

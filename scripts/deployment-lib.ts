@@ -1,7 +1,8 @@
-import { copyFile, readFile } from "node:fs/promises";
 import { constants as fsConstants } from "node:fs";
+import { copyFile, readFile } from "node:fs/promises";
 import { access } from "node:fs/promises";
 import path from "node:path";
+
 import { parse, printParseErrorCode, type ParseError } from "jsonc-parser";
 
 type JsonObject = Record<string, unknown>;
@@ -20,8 +21,8 @@ export type DeploymentValues = {
   controlPlaneOrigin: string;
   dashboardOrigin: string;
   dispatchNamespace: string;
-  queueName: string;
   r2BucketName: string;
+  backupR2BucketName: string;
 };
 
 export type ValidationResult = {
@@ -29,7 +30,7 @@ export type ValidationResult = {
   status: "pass" | "fail";
 };
 
-export type ResourceKind = "dispatch-namespace" | "queue" | "r2-bucket";
+export type ResourceKind = "dispatch-namespace" | "r2-bucket";
 
 export const deploymentConfigFiles = [
   "apps/ai-gatekeeper/wrangler.jsonc",
@@ -40,7 +41,9 @@ export const deploymentConfigFiles = [
 ] as const;
 
 /** Creates missing operator-owned Wrangler configs without replacing existing values. */
-export async function prepareDeploymentConfigs(repoRoot: string): Promise<{ created: string[]; existing: string[] }> {
+export async function prepareDeploymentConfigs(
+  repoRoot: string,
+): Promise<{ created: string[]; existing: string[] }> {
   const created: string[] = [];
   const existing: string[] = [];
 
@@ -62,15 +65,13 @@ export async function prepareDeploymentConfigs(repoRoot: string): Promise<{ crea
 
 /** Loads the five ignored Wrangler configs that define one live deployment. */
 export async function loadDeploymentConfigs(repoRoot: string): Promise<DeploymentConfigSet> {
-  const [aiGatekeeper, appRouter, controlPlane, dashboard, tailWorker] = await Promise.all(
-    [
-      readJsonc(path.join(repoRoot, deploymentConfigFiles[0])),
-      readJsonc(path.join(repoRoot, deploymentConfigFiles[1])),
-      readJsonc(path.join(repoRoot, deploymentConfigFiles[2])),
-      readJsonc(path.join(repoRoot, deploymentConfigFiles[3])),
-      readJsonc(path.join(repoRoot, deploymentConfigFiles[4])),
-    ] as const,
-  );
+  const [aiGatekeeper, appRouter, controlPlane, dashboard, tailWorker] = await Promise.all([
+    readJsonc(path.join(repoRoot, deploymentConfigFiles[0])),
+    readJsonc(path.join(repoRoot, deploymentConfigFiles[1])),
+    readJsonc(path.join(repoRoot, deploymentConfigFiles[2])),
+    readJsonc(path.join(repoRoot, deploymentConfigFiles[3])),
+    readJsonc(path.join(repoRoot, deploymentConfigFiles[4])),
+  ] as const);
 
   return { aiGatekeeper, appRouter, controlPlane, dashboard, tailWorker };
 }
@@ -86,6 +87,8 @@ export function validateDeploymentConfigs(configs: DeploymentConfigSet): Validat
     ["control-plane TEAM_DOMAIN", getString(controlVars, "TEAM_DOMAIN")],
     ["control-plane POLICY_AUD", getString(controlVars, "POLICY_AUD")],
     ["control-plane account id", getString(controlVars, "CONTROL_PLANE_ACCOUNT_ID")],
+    ["CI account id", getString(controlVars, "CLOUDFLARE_ACCOUNT_ID")],
+    ["CI backup bucket name", getString(controlVars, "BACKUP_BUCKET_NAME")],
     ["control-plane public origin", getString(controlVars, "CONTROL_PLANE_PUBLIC_ORIGIN")],
     ["dashboard origin", getString(controlVars, "DASHBOARD_BASE_URL")],
     ["app-router origin", getString(controlVars, "APP_ROUTER_BASE_URL")],
@@ -102,8 +105,30 @@ export function validateDeploymentConfigs(configs: DeploymentConfigSet): Validat
   const controlAccountId = getString(controlVars, "CONTROL_PLANE_ACCOUNT_ID");
   results.push(
     result(
-      controlAccountId !== "" && controlAccountId === getString(dashboardVars, "CLOUDFLARE_ACCOUNT_ID"),
+      controlAccountId !== "" &&
+        controlAccountId === getString(dashboardVars, "CLOUDFLARE_ACCOUNT_ID"),
       "control-plane and dashboard account ids match",
+    ),
+  );
+  results.push(
+    result(
+      controlAccountId !== "" &&
+        controlAccountId === getString(controlVars, "CLOUDFLARE_ACCOUNT_ID"),
+      "control-plane and CI account ids match",
+    ),
+  );
+
+  const backupR2BucketName = getArrayObjectStringByBinding(
+    configs.controlPlane,
+    "r2_buckets",
+    "BACKUP_BUCKET",
+    "bucket_name",
+  );
+  results.push(
+    result(
+      backupR2BucketName !== "" &&
+        backupR2BucketName === getString(controlVars, "BACKUP_BUCKET_NAME"),
+      "CI backup bucket binding matches BACKUP_BUCKET_NAME",
     ),
   );
 
@@ -115,13 +140,17 @@ export function validateDeploymentConfigs(configs: DeploymentConfigSet): Validat
     ),
   );
 
-  const controlPlaneHostname = getHttpsHostname(getString(controlVars, "CONTROL_PLANE_PUBLIC_ORIGIN"));
+  const controlPlaneHostname = getHttpsHostname(
+    getString(controlVars, "CONTROL_PLANE_PUBLIC_ORIGIN"),
+  );
   const dashboardHostname = getHttpsHostname(getString(controlVars, "DASHBOARD_BASE_URL"));
   const appRouterHostname = getHttpsHostname(appRouterOrigin);
   const previewHostname = getHostname(getString(controlVars, "SANDBOX_PREVIEW_HOSTNAME"));
   const appHostSuffix = getHostname(getString(appRouterVars, "APP_HOST_SUFFIX"));
 
-  results.push(result(controlPlaneHostname !== undefined, "control-plane public origin is a valid HTTPS URL"));
+  results.push(
+    result(controlPlaneHostname !== undefined, "control-plane public origin is a valid HTTPS URL"),
+  );
   results.push(result(dashboardHostname !== undefined, "dashboard origin is a valid HTTPS URL"));
   results.push(result(appRouterHostname !== undefined, "app-router origin is a valid HTTPS URL"));
   results.push(result(previewHostname !== undefined, "preview hostname is valid"));
@@ -134,7 +163,11 @@ export function validateDeploymentConfigs(configs: DeploymentConfigSet): Validat
   );
 
   const dispatchNamespace = getString(controlVars, "WFP_DISPATCH_NAMESPACE");
-  const routerNamespace = getFirstArrayObjectString(configs.appRouter, "dispatch_namespaces", "namespace");
+  const routerNamespace = getFirstArrayObjectString(
+    configs.appRouter,
+    "dispatch_namespaces",
+    "namespace",
+  );
   results.push(
     result(
       dispatchNamespace !== "" && dispatchNamespace === routerNamespace,
@@ -142,29 +175,24 @@ export function validateDeploymentConfigs(configs: DeploymentConfigSet): Validat
     ),
   );
 
-  const queueName = getString(controlVars, "ARTIFACTS_PUSH_QUEUE_NAME");
-  const producerQueue = getNestedFirstArrayObjectString(configs.controlPlane, "queues", "producers", "queue");
-  const consumerQueue = getNestedFirstArrayObjectString(configs.controlPlane, "queues", "consumers", "queue");
   results.push(
     result(
-      queueName !== "" && queueName === producerQueue && queueName === consumerQueue,
-      "Artifacts queue variable, producer, and consumer names match",
+      getString(controlVars, "WFP_DEPLOY_ENABLED") === "true",
+      "live Workers for Platforms publishing is enabled",
     ),
   );
 
   results.push(
-    result(getString(controlVars, "WFP_DEPLOY_ENABLED") === "true", "live Workers for Platforms publishing is enabled"),
-  );
-
-  results.push(
     result(
-      controlPlaneHostname !== undefined && hasRoute(configs.controlPlane, controlPlaneHostname, true),
+      controlPlaneHostname !== undefined &&
+        hasRoute(configs.controlPlane, controlPlaneHostname, true),
       "control-plane custom-domain route matches its public origin",
     ),
   );
   results.push(
     result(
-      previewHostname !== undefined && hasWildcardRoute(configs.controlPlane, `*.${previewHostname}/*`, previewHostname),
+      previewHostname !== undefined &&
+        hasWildcardRoute(configs.controlPlane, `*.${previewHostname}/*`, previewHostname),
       "control-plane preview wildcard route matches its preview hostname and zone",
     ),
   );
@@ -182,14 +210,24 @@ export function validateDeploymentConfigs(configs: DeploymentConfigSet): Validat
   );
   results.push(
     result(
-      appHostSuffix !== undefined && hasWildcardRoute(configs.appRouter, `*.${appHostSuffix}/*`, appHostSuffix),
+      appHostSuffix !== undefined &&
+        hasWildcardRoute(configs.appRouter, `*.${appHostSuffix}/*`, appHostSuffix),
       "app-router wildcard route matches APP_HOST_SUFFIX and its zone",
     ),
   );
-  const previewZone = getRouteZone(configs.controlPlane, previewHostname === undefined ? "" : `*.${previewHostname}/*`);
-  const appRouterZone = getRouteZone(configs.appRouter, appHostSuffix === undefined ? "" : `*.${appHostSuffix}/*`);
+  const previewZone = getRouteZone(
+    configs.controlPlane,
+    previewHostname === undefined ? "" : `*.${previewHostname}/*`,
+  );
+  const appRouterZone = getRouteZone(
+    configs.appRouter,
+    appHostSuffix === undefined ? "" : `*.${appHostSuffix}/*`,
+  );
   results.push(
-    result(previewZone !== undefined && previewZone === appRouterZone, "preview and app wildcard routes target the same zone"),
+    result(
+      previewZone !== undefined && previewZone === appRouterZone,
+      "preview and app wildcard routes target the same zone",
+    ),
   );
 
   return results;
@@ -205,8 +243,18 @@ export function getDeploymentValues(configs: DeploymentConfigSet): DeploymentVal
     controlPlaneOrigin: getString(controlVars, "CONTROL_PLANE_PUBLIC_ORIGIN"),
     dashboardOrigin: getString(controlVars, "DASHBOARD_BASE_URL"),
     dispatchNamespace: getString(controlVars, "WFP_DISPATCH_NAMESPACE"),
-    queueName: getString(controlVars, "ARTIFACTS_PUSH_QUEUE_NAME"),
-    r2BucketName: getFirstArrayObjectString(configs.controlPlane, "r2_buckets", "bucket_name"),
+    r2BucketName: getArrayObjectStringByBinding(
+      configs.controlPlane,
+      "r2_buckets",
+      "ARTIFACT_ARCHIVES",
+      "bucket_name",
+    ),
+    backupR2BucketName: getArrayObjectStringByBinding(
+      configs.controlPlane,
+      "r2_buckets",
+      "BACKUP_BUCKET",
+      "bucket_name",
+    ),
   };
 }
 
@@ -221,7 +269,10 @@ export async function probeEndpoint(
 
     if (expected === "managed-oauth") {
       const hasChallenge = response.headers.has("www-authenticate");
-      return result(response.status === 401 && hasChallenge, `${url} returns the Managed OAuth challenge`);
+      return result(
+        response.status === 401 && hasChallenge,
+        `${url} returns the Managed OAuth challenge`,
+      );
     }
 
     return result(response.status < 500, `${url} is reachable over TLS`);
@@ -232,24 +283,29 @@ export async function probeEndpoint(
 }
 
 /** Returns true only for Wrangler responses that explicitly identify an absent resource. */
-export function isConfirmedMissingResource(kind: ResourceKind, stdout: string, stderr: string): boolean {
+export function isConfirmedMissingResource(
+  kind: ResourceKind,
+  stdout: string,
+  stderr: string,
+): boolean {
   const output = stripAnsi(`${stdout}\n${stderr}`);
 
   if (kind === "r2-bucket") {
     return output.includes("The specified bucket does not exist. [code: 10006]");
   }
 
-  if (kind === "queue") {
-    return /Queue \"[^\"]+\" does not exist\. To create it, run: wrangler queues create/.test(output);
-  }
-
-  return output.includes("The specified dispatch namespace does not exist on this account. [code: 100119]");
+  return output.includes(
+    "The specified dispatch namespace does not exist on this account. [code: 100119]",
+  );
 }
 
 async function readJsonc(filePath: string): Promise<JsonObject> {
   const source = await readFile(filePath, "utf8");
   const errors: ParseError[] = [];
-  const parsed: unknown = parse(source, errors, { allowTrailingComma: true, disallowComments: false });
+  const parsed: unknown = parse(source, errors, {
+    allowTrailingComma: true,
+    disallowComments: false,
+  });
 
   if (errors.length > 0) {
     const details = errors.map((error) => printParseErrorCode(error.error)).join(", ");
@@ -277,7 +333,9 @@ function result(passed: boolean, message: string): ValidationResult {
 }
 
 function isPlaceholder(value: string): boolean {
-  return value === "" || value.includes("example.com") || value.includes("<") || value.includes(">");
+  return (
+    value === "" || value.includes("example.com") || value.includes("<") || value.includes(">")
+  );
 }
 
 function getHttpsHostname(value: string): string | undefined {
@@ -347,6 +405,8 @@ function getRoute(config: JsonObject, expectedPattern: string): JsonObject | und
 }
 
 function stripAnsi(value: string): string {
+  // Intentional: matches ANSI escape sequences (ESC = \u001B).
+  // oxlint-disable-next-line no-control-regex
   return value.replace(/\u001B\[[0-?]*[ -/]*[@-~]/g, "");
 }
 
@@ -374,11 +434,14 @@ function getFirstArrayObjectString(object: JsonObject, arrayKey: string, valueKe
   return isObject(first) ? getString(first, valueKey) : "";
 }
 
-function getNestedFirstArrayObjectString(
+function getArrayObjectStringByBinding(
   object: JsonObject,
-  objectKey: string,
   arrayKey: string,
+  binding: string,
   valueKey: string,
 ): string {
-  return getFirstArrayObjectString(getObject(object, objectKey), arrayKey, valueKey);
+  const match = getArray(object, arrayKey).find(
+    (candidate) => isObject(candidate) && getString(candidate, "binding") === binding,
+  );
+  return isObject(match) ? getString(match, valueKey) : "";
 }

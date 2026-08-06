@@ -14,6 +14,7 @@ import { cpSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+
 import { parse } from "jsonc-parser";
 
 // Template ids MUST match @gda/template-registry and the directory names under
@@ -31,11 +32,17 @@ const selectedTemplateId = readArgValue("--template");
 // Minimal duck-typed view of the Artifacts binding methods this script uses.
 type ArtifactsCreateResult = { name: string; remote: string; token: string };
 type ArtifactsRepoInfo = { name?: string; remote?: string };
-type ArtifactsTokenResult = { token?: string; value?: string; plaintext?: string; password?: string } | string;
+type ArtifactsTokenResult =
+  | { token?: string; value?: string; plaintext?: string; password?: string }
+  | string;
 type ArtifactsClient = {
   create(name: string, opts?: Record<string, unknown>): Promise<ArtifactsCreateResult>;
   get(name: string): Promise<ArtifactsRepoInfo>;
-  createToken(name: string, scope: "read" | "write", ttlSeconds: number): Promise<ArtifactsTokenResult>;
+  createToken(
+    name: string,
+    scope: "read" | "write",
+    ttlSeconds: number,
+  ): Promise<ArtifactsTokenResult>;
 };
 type RestEnvelope<T> = { success: boolean; result: T; errors?: Array<{ message: string }> };
 
@@ -44,7 +51,9 @@ async function main(): Promise<void> {
 }
 
 async function bootstrapGoldenRepos(artifacts: ArtifactsClient): Promise<void> {
-  for (const templateId of TEMPLATE_IDS.filter((id) => selectedTemplateId === undefined || id === selectedTemplateId)) {
+  for (const templateId of TEMPLATE_IDS.filter(
+    (id) => selectedTemplateId === undefined || id === selectedTemplateId,
+  )) {
     const repoName = goldenRepoName(templateId);
     const templateDir = join(repoRoot, "templates", templateId);
 
@@ -55,9 +64,10 @@ async function bootstrapGoldenRepos(artifacts: ArtifactsClient): Promise<void> {
       continue;
     }
 
-    const created = existing === undefined
-      ? await createGoldenRepo(artifacts, repoName, templateId)
-      : await resolveExistingGoldenRepoForPush(artifacts, repoName);
+    const created =
+      existing === undefined
+        ? await createGoldenRepo(artifacts, repoName, templateId)
+        : await resolveExistingGoldenRepoForPush(artifacts, repoName);
 
     pushTemplateTree({
       templateDir,
@@ -66,7 +76,9 @@ async function bootstrapGoldenRepos(artifacts: ArtifactsClient): Promise<void> {
       force: existing !== undefined,
     });
 
-    console.log(`${existing === undefined ? "bootstrapped" : "updated"} ${repoName} <- templates/${templateId}`);
+    console.log(
+      `${existing === undefined ? "bootstrapped" : "updated"} ${repoName} <- templates/${templateId}`,
+    );
   }
 }
 
@@ -133,7 +145,8 @@ function createRestArtifactsClient(): ArtifactsClient {
   const apiToken = resolveApiToken();
   const namespace = process.env["ARTIFACTS_NAMESPACE"] ?? "gda";
 
-  const baseUrl = `https://api.cloudflare.com/client/v4/accounts/${accountId}` +
+  const baseUrl =
+    `https://api.cloudflare.com/client/v4/accounts/${accountId}` +
     `/artifacts/namespaces/${namespace}`;
 
   return {
@@ -194,9 +207,10 @@ function resolveAccountId(): string {
   }
 
   const identity = readWranglerJson(["whoami", "--json"]);
-  const accounts = isRecord(identity) && Array.isArray(identity["accounts"])
-    ? identity["accounts"].filter(isRecord)
-    : [];
+  const accounts =
+    isRecord(identity) && Array.isArray(identity["accounts"])
+      ? identity["accounts"].filter(isRecord)
+      : [];
 
   if (accounts.length === 1) {
     const accountId = accounts[0]?.["id"];
@@ -271,29 +285,36 @@ async function requestRestArtifact<T>(input: {
   const response = await fetch(input.url, {
     method: input.method,
     headers: {
-      "authorization": `Bearer ${input.apiToken}`,
+      authorization: `Bearer ${input.apiToken}`,
       "content-type": "application/json",
     },
     body: input.body === undefined ? undefined : JSON.stringify(input.body),
   });
-  const envelope = await response.json() as RestEnvelope<T>;
+  const envelope = (await response.json()) as RestEnvelope<T>;
 
   if (!response.ok || !envelope.success) {
-    const message = envelope.errors?.map((error) => error.message).join("; ")
-      || `${input.method} ${input.url} failed with ${response.status}`;
+    const message =
+      envelope.errors?.map((error) => error.message).join("; ") ||
+      `${input.method} ${input.url} failed with ${response.status}`;
     throw new Error(message);
   }
 
   return envelope.result;
 }
 
-function readStringOption(options: Record<string, unknown> | undefined, key: string): string | undefined {
+function readStringOption(
+  options: Record<string, unknown> | undefined,
+  key: string,
+): string | undefined {
   const value = options?.[key];
 
   return typeof value === "string" && value.length > 0 ? value : undefined;
 }
 
-function readBooleanOption(options: Record<string, unknown> | undefined, key: string): boolean | undefined {
+function readBooleanOption(
+  options: Record<string, unknown> | undefined,
+  key: string,
+): boolean | undefined {
   const value = options?.[key];
 
   return typeof value === "boolean" ? value : undefined;
@@ -340,10 +361,24 @@ function pushTemplateTree(input: {
 
     git("init", "-q", "-b", DEPLOY_BRANCH);
     git("add", "-A");
-    git("-c", "user.email=platform@gda.local", "-c", "user.name=GDA Platform",
-      "commit", "-q", "-m", "chore(template): golden baseline");
-    git("-c", `http.extraHeader=${authHeader}`,
-      "push", ...(input.force ? ["--force"] : []), input.remote, `${DEPLOY_BRANCH}:${DEPLOY_BRANCH}`);
+    git(
+      "-c",
+      "user.email=platform@gda.local",
+      "-c",
+      "user.name=GDA Platform",
+      "commit",
+      "-q",
+      "-m",
+      "chore(template): golden baseline",
+    );
+    git(
+      "-c",
+      `http.extraHeader=${authHeader}`,
+      "push",
+      ...(input.force ? ["--force"] : []),
+      input.remote,
+      `${DEPLOY_BRANCH}:${DEPLOY_BRANCH}`,
+    );
   } finally {
     rmSync(workDir, { recursive: true, force: true });
   }

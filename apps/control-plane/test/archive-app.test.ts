@@ -1,5 +1,6 @@
 import type { App } from "@gda/contracts";
 import { describe, expect, it, vi } from "vitest";
+
 import { archiveApp } from "../src/apps/archive/archive-app.js";
 import { compose } from "../src/compose.js";
 import { createInMemoryControlPlaneRepository } from "../src/platforms/repository/repository.js";
@@ -44,15 +45,19 @@ describe("archive app", () => {
     const create = vi.fn();
     const repository = {
       ...backingRepository,
-      savePolicyDecision: vi.fn(async () => { throw new Error("audit unavailable"); }),
+      savePolicyDecision: vi.fn(async () => {
+        throw new Error("audit unavailable");
+      }),
     };
 
-    await expect(archiveApp({
-      repository,
-      caller: { tenantId: "tenant-1", actorId: "actor-1" },
-      request: { appId: "app-1" },
-      services: (await compose({ ARCHIVE_APP_WORKFLOW: { create } }))!,
-    })).rejects.toThrow("audit unavailable");
+    await expect(
+      archiveApp({
+        repository,
+        caller: { tenantId: "tenant-1", actorId: "actor-1" },
+        request: { appId: "app-1" },
+        services: (await compose({ ARCHIVE_APP_WORKFLOW: { create } }))!,
+      }),
+    ).rejects.toThrow("audit unavailable");
 
     await expect(backingRepository.getApp("app-1")).resolves.toMatchObject({ status: "active" });
     expect(create).not.toHaveBeenCalled();
@@ -60,17 +65,19 @@ describe("archive app", () => {
 
   it("restarts a failed deterministic cleanup and records another policy decision", async () => {
     const repository = createInMemoryControlPlaneRepository();
-    await repository.saveApp(createApp({
-      status: "archived",
-      archivedAt: "2026-07-29T00:00:00.000Z",
-      archiveCleanup: {
-        status: "failed",
-        workflowInstanceId: "archive-app-app-1",
-        failedStage: "delete-user-script",
-        error: "temporary failure",
-        updatedAt: "2026-07-29T00:10:00.000Z",
-      },
-    }));
+    await repository.saveApp(
+      createApp({
+        status: "archived",
+        archivedAt: "2026-07-29T00:00:00.000Z",
+        archiveCleanup: {
+          status: "failed",
+          workflowInstanceId: "archive-app-app-1",
+          failedStage: "delete-user-script",
+          error: "temporary failure",
+          updatedAt: "2026-07-29T00:10:00.000Z",
+        },
+      }),
+    );
     const restart = vi.fn(async () => undefined);
 
     const result = await archiveApp({
@@ -97,15 +104,17 @@ describe("archive app", () => {
 
   it("restarts a terminated cleanup whose persisted state is still running", async () => {
     const repository = createInMemoryControlPlaneRepository();
-    await repository.saveApp(createApp({
-      status: "archived",
-      archivedAt: "2026-07-29T00:00:00.000Z",
-      archiveCleanup: {
-        status: "running",
-        workflowInstanceId: "archive-app-app-1",
-        updatedAt: "2026-07-29T00:10:00.000Z",
-      },
-    }));
+    await repository.saveApp(
+      createApp({
+        status: "archived",
+        archivedAt: "2026-07-29T00:00:00.000Z",
+        archiveCleanup: {
+          status: "running",
+          workflowInstanceId: "archive-app-app-1",
+          updatedAt: "2026-07-29T00:10:00.000Z",
+        },
+      }),
+    );
     const restart = vi.fn(async () => undefined);
 
     await archiveApp({
@@ -136,12 +145,14 @@ function createApp(overrides: Partial<App> = {}): App {
     templateVersionId: "template-version-1",
     platformHostname: "app-1.apps.example.com",
     status: "active",
-    capabilityGrants: [{
-      capability: "d1",
-      resourceRef: "database-1",
-      status: "enabled",
-      grantedAt: "2026-07-01T00:00:00.000Z",
-    }],
+    capabilityGrants: [
+      {
+        capability: "d1",
+        resourceRef: "database-1",
+        status: "enabled",
+        grantedAt: "2026-07-01T00:00:00.000Z",
+      },
+    ],
     createdAt: "2026-07-01T00:00:00.000Z",
     updatedAt: "2026-07-01T00:00:00.000Z",
     ...overrides,

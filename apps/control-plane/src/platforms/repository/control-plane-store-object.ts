@@ -1,4 +1,3 @@
-import { DurableObject } from "cloudflare:workers";
 import type {
   App,
   AppVersion,
@@ -8,7 +7,9 @@ import type {
   Deployment,
   PolicyDecision,
 } from "@gda/contracts";
-import type { ControlPlaneRepository } from "./repository.js";
+import { DurableObject } from "cloudflare:workers";
+
+import type { CanonicalBuildSourceClaim, ControlPlaneRepository } from "./repository.js";
 import { createSqliteControlPlaneRepository } from "./sqlite-repository.js";
 
 /**
@@ -33,7 +34,9 @@ export class ControlPlaneStoreObject extends DurableObject<Env> {
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    this.repository = createSqliteControlPlaneRepository(ctx.storage.sql);
+    this.repository = createSqliteControlPlaneRepository(ctx.storage.sql, (closure) =>
+      ctx.storage.transactionSync(closure),
+    );
   }
 
   // Each method below is an RPC entry point that forwards to the in-memory
@@ -103,6 +106,15 @@ export class ControlPlaneStoreObject extends DurableObject<Env> {
     commitSha: string;
   }): Promise<BuildAttempt | undefined> {
     return this.repository.getBuildAttemptBySource(input);
+  }
+
+  // Atomic create-or-recover for one source-keyed canonical build (ADR-0009).
+  claimCanonicalBuildSource(input: {
+    buildAttempt: BuildAttempt;
+    buildSession: BuildSession;
+    buildEvents: BuildProgressEvent[];
+  }): Promise<CanonicalBuildSourceClaim> {
+    return this.repository.claimCanonicalBuildSource(input);
   }
 
   getCurrentBuildForApp(appId: string): Promise<BuildAttempt | undefined> {

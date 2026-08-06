@@ -1,10 +1,7 @@
+import { appRouteResolutionResponseSchema, appSlugSchema } from "@gda/contracts";
 import { Logger } from "@workers-powertools/logger";
 import { Metrics, MetricUnit } from "@workers-powertools/metrics";
 import { AnalyticsEngineBackend } from "@workers-powertools/metrics/analytics-engine";
-import {
-  appRouteResolutionResponseSchema,
-  appSlugSchema,
-} from "@gda/contracts";
 
 const METRICS_NAMESPACE = "governed-deployment";
 const METRICS_SERVICE_NAME = "app-router";
@@ -233,9 +230,14 @@ function emitAppRouterMetrics(
   const statusClass = `${String(Math.floor(status / 100))}xx`;
   // Read context off the wide event so metrics and the canonical log line share
   // one source of truth. Defaults handle fields not set on early-exit paths.
-  const appSlug = readEventKey(event, "appSlug") ?? "unknown";
-  const scriptName = readEventKey(event, "scriptName") ?? "unknown";
-  const routePath = readEventKey(event, "routePath") ?? request.url;
+  // Routed responses carry these values in headers written immediately before
+  // finalization. Prefer them over the logger's private event storage so metric
+  // dimensions remain stable across logger package versions.
+  const appSlug = readHeaderOrEvent(response, "x-gda-app-slug", event, "appSlug") ?? "unknown";
+  const scriptName =
+    readHeaderOrEvent(response, "x-gda-script-name", event, "scriptName") ?? "unknown";
+  const routePath =
+    readHeaderOrEvent(response, "x-gda-route-path", event, "routePath") ?? request.url;
   const outcome = readEventKey(event, "outcome") ?? "unknown";
   const contentType = response.headers.get("content-type")?.split(";")[0] ?? "unknown";
   const dimensions = {
@@ -262,7 +264,7 @@ function emitAppRouterMetrics(
     metrics.addMetric("errors", MetricUnit.Count, 1, dimensions);
   }
 
-  if (isPageView(request, status, outcome, contentType)) {
+  if (isPageView(request, status, contentType)) {
     metrics.addMetric("pageViews", MetricUnit.Count, 1, dimensions);
   }
 
@@ -272,29 +274,25 @@ function emitAppRouterMetrics(
 // The powertools WideEvent type is not exported, so read accumulated keys back
 // through a minimal structural access. This keeps metrics derived from the same
 // context the canonical log line carries, avoiding a parallel context object.
-function readEventKey(
-  event: ReturnType<Logger["createEvent"]>,
-  key: string,
-): string | undefined {
+function readEventKey(event: ReturnType<Logger["createEvent"]>, key: string): string | undefined {
   const stored = (event as unknown as { _data?: Record<string, unknown> })._data;
   const value = stored?.[key];
   return typeof value === "string" ? value : undefined;
 }
 
+function readHeaderOrEvent(
+  response: Response,
+  headerName: string,
+  event: ReturnType<Logger["createEvent"]>,
+  eventKey: string,
+): string | undefined {
+  return response.headers.get(headerName) ?? readEventKey(event, eventKey);
+}
+
 // Page views are successful HTML navigations through tenant apps, not asset or
 // API requests. Unique paths can be queried from route_path on pageViews.
-function isPageView(
-  request: Request,
-  status: number,
-  outcome: string,
-  contentType: string,
-): boolean {
-  return (
-    request.method === "GET" &&
-    outcome === "dispatched" &&
-    status < 400 &&
-    contentType.toLowerCase() === "text/html"
-  );
+function isPageView(request: Request, status: number, contentType: string): boolean {
+  return request.method === "GET" && status < 400 && contentType.toLowerCase() === "text/html";
 }
 
 // Resolves the app slug from the request hostname. The bare suffix host (no
@@ -369,7 +367,7 @@ async function resolveRoute(
 // canonical log line carries the specific not-found cause. Best-effort — any
 // parse failure leaves the reason unset rather than failing the route.
 async function readNotFoundReason(response: Response): Promise<string | undefined> {
-  const body = await response.json() as { error?: { reason?: unknown } };
+  const body = (await response.json()) as { error?: { reason?: unknown } };
   const reason = body?.error?.reason;
   return typeof reason === "string" ? reason : undefined;
 }

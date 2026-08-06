@@ -3,33 +3,46 @@ import {
   createPromotionCompletedEvent,
   createSuccessfulBuildUpdate,
 } from "@gda/build-lifecycle";
-import type {
-  App,
-  AppVersion,
-  BuildAttempt,
-  BuildSession,
-  Deployment,
-} from "@gda/contracts";
+import type { App, AppVersion, BuildAttempt, BuildSession, Deployment } from "@gda/contracts";
 import { evaluateBuildPromotionPolicy, prototypeDeploymentTarget } from "@gda/policy";
-import { deploymentQuotaWindowHours, prototypeQuotaLimits } from "../config.js";
+
 import { findTemplateFacts } from "../apps/app-access.js";
+import { deploymentQuotaWindowHours, prototypeQuotaLimits } from "../config.js";
 import { createId } from "../lib.js";
-import { withPolicyGate } from "../policy.js";
-import { createStubAppCapabilities } from "../platforms/app-capabilities.js";
 import type { ControlPlaneRepository } from "../platforms/repository/repository.js";
+import { withPolicyGate } from "../policy.js";
 import { persistBuildAttemptTransition } from "./build-attempt-transition.js";
+import { destroyBuildExecutionState } from "./destroy-build-execution-state.js";
 import { recordFailedBuildState } from "./terminal-failure.js";
 import type { ExecutePromotionInput } from "./types.js";
 
 /**
- * Promotion phase: after human approval, authorizes promotion, writes the
- * AppVersion, applies deploy-time side effects, and records the Deployment.
+ * Promotion phase after human approval (ADR-0009).
+ *
+ * Policy audit is durable before any AppVersion / capability / deploy side
+ * effect. Deploy consumes ArtifactStore identity (ADR-0002), not runner
+ * snapshots. Stage cursors make retries idempotent (one AppVersion + one
+ * Deployment). Terminal cleanup destroys the review sandbox via
+ * reviewSandboxManager when wired (operational handle only).
+ *
+ * Worker-app and static-app share this phase after the same approve gate
+ * (`artifactIdentity` + preview window). Worker extras (capability provision,
+ * D1 migration follow-up, `wfp-worker` adapter selection) run only from the
+ * template's declared capabilities/deployTarget — never a second intake or
+ * runner-owned publication. Deployment authority stays on control-plane
+ * deployer adapters (ADR-0001 / ADR-0005).
  */
 export async function executePromotion(
   input: ExecutePromotionInput,
 ): Promise<CanonicalBuildWorkflowResult> {
-  const { repository, buildSession: sessionObject, runner, deployerForTarget, payload, buildResult } =
-    input;
+  const {
+    repository,
+    buildSession: sessionObject,
+    deployerForTarget,
+    payload,
+    buildResult,
+    reviewSandboxManager,
+  } = input;
   const now = payload.now;
 
   let buildAttempt = await repository.getBuildAttempt(payload.buildAttemptId);
@@ -86,9 +99,7 @@ export async function executePromotion(
     throw new Error(`promotion identities were not persisted: ${buildAttempt.id}`);
   }
 
-  let buildPromotionPolicyDecision = await repository.getPolicyDecision(
-    promotion.policyDecisionId,
-  );
+  let buildPromotionPolicyDecision = await repository.getPolicyDecision(promotion.policyDecisionId);
 
   if (!hasCompletedPromotionStage(buildAttempt, "policy-recorded")) {
     if (buildPromotionPolicyDecision === undefined) {
@@ -98,7 +109,7 @@ export async function executePromotion(
           decisionId: promotion.policyDecisionId,
           tenantId: appRecord.tenantId,
           actorId: payload.actorId,
-          operation: "simulateSourcePush.buildPromotion",
+          operation: "canonicalBuildWorkflow.buildPromotion",
           appId: appRecord.id,
           createdAt: now,
         },
@@ -138,7 +149,7 @@ export async function executePromotion(
   }
 
   if (buildPromotionPolicyDecision.decision === "deny") {
-    await cleanupBuildSandbox(runner, buildAttempt);
+    await cleanupBuildSandbox({ reviewSandboxManager, buildAttempt });
     return finishPromotionFailure({
       repository,
       sessionObject,
@@ -185,7 +196,7 @@ export async function executePromotion(
   const priorDeployment = await repository.getDeployment(promotion.deploymentId);
 
   if (priorDeployment?.status === "failed") {
-    await cleanupBuildSandbox(runner, buildAttempt);
+    await cleanupBuildSandbox({ reviewSandboxManager, buildAttempt });
     return finishPromotionFailure({
       repository,
       sessionObject,
@@ -201,14 +212,12 @@ export async function executePromotion(
   // pre-ADR-0005 hardcoded rule. `capabilityGrants` accumulates across the loop
   // below so the eventual deploy call carries every grant, old and new.
   let capabilityGrants = appRecord.capabilityGrants;
-  const appCapabilities = input.appCapabilities ?? createStubAppCapabilities();
+  const appCapabilities = input.appCapabilities;
   const declaredCapabilityKinds = [...new Set(templateVersion.capabilities)];
 
   if (!hasCompletedPromotionStage(buildAttempt, "capabilities-prepared")) {
     for (const capabilityKind of declaredCapabilityKinds) {
-      const existingGrant = capabilityGrants.find(
-        (grant) => grant.capability === capabilityKind,
-      );
+      const existingGrant = capabilityGrants.find((grant) => grant.capability === capabilityKind);
 
       if (existingGrant === undefined) {
         const grant = await appCapabilities[capabilityKind].provision({
@@ -217,16 +226,18 @@ export async function executePromotion(
         });
         capabilityGrants = [...capabilityGrants, grant];
         appRecord = { ...appRecord, capabilityGrants, updatedAt: now };
-        if (!await repository.saveAppIfActive(appRecord)) {
+        if (!(await repository.saveAppIfActive(appRecord))) {
           throw new Error(`promotion app is archived: ${appRecord.id}`);
         }
       }
     }
 
     buildAttempt = await completePromotionStage(repository, buildAttempt, "capabilities-prepared");
-  } else if (declaredCapabilityKinds.some(
-    (kind) => !capabilityGrants.some((grant) => grant.capability === kind),
-  )) {
+  } else if (
+    declaredCapabilityKinds.some(
+      (kind) => !capabilityGrants.some((grant) => grant.capability === kind),
+    )
+  ) {
     throw new Error(`promotion capability checkpoint is incomplete: ${buildAttempt.id}`);
   }
 
@@ -251,18 +262,20 @@ export async function executePromotion(
         const failureReason = `${capability.followUpFailureMessage ?? "capability follow-up failed"}: ${
           error instanceof Error ? error.message : "unknown migration error"
         }`;
-        await repository.saveDeployment(buildFailedDeployment({
-          deploymentId: promotion.deploymentId,
-          appRecord,
-          appVersion,
-          actorId: payload.actorId,
-          policyDecisionId: buildPromotionPolicyDecision.id,
-          failureReason,
-          durationMs: 0,
-          createdAt: now,
-          completedAt: new Date().toISOString(),
-        }));
-        await cleanupBuildSandbox(runner, buildAttempt);
+        await repository.saveDeployment(
+          buildFailedDeployment({
+            deploymentId: promotion.deploymentId,
+            appRecord,
+            appVersion,
+            actorId: payload.actorId,
+            policyDecisionId: buildPromotionPolicyDecision.id,
+            failureReason,
+            durationMs: 0,
+            createdAt: now,
+            completedAt: new Date().toISOString(),
+          }),
+        );
+        await cleanupBuildSandbox({ reviewSandboxManager, buildAttempt });
         return finishPromotionFailure({
           repository,
           sessionObject,
@@ -291,23 +304,27 @@ export async function executePromotion(
       // static-apps publish assets only, worker-apps publish a module Worker
       // plus its D1 binding. Resolved here (not at compose) because the target
       // is app data, and lazily so replayed promotions skip the adapter import.
+      // Publication is always through this deployer adapter — the CI runner never
+      // deploys (ADR-0009 worker path preserves control-plane deployment authority).
       const deployer = await deployerForTarget(templateVersion.artifactContract.deployTarget);
-      const deployResult = await deployer.deploy({
-        deploymentId: promotion.deploymentId,
-        tenantId: appRecord.tenantId,
-        actorId: payload.actorId,
-        ...(payload.actorUsername !== undefined ? { actorUsername: payload.actorUsername } : {}),
-        ...(payload.diagnostics !== undefined ? { diagnostics: payload.diagnostics } : {}),
-        appId: appRecord.id,
-        appSlug: appRecord.slug,
-        appVersionId: appVersion.id,
-        artifactIdentity: buildResult.artifactIdentity,
-        capabilityGrants,
-      }).catch((error: unknown) => ({
-        status: "failed" as const,
-        message: error instanceof Error ? error.message : "deploy threw an unknown error",
-        durationMs: 0,
-      }));
+      const deployResult = await deployer
+        .deploy({
+          deploymentId: promotion.deploymentId,
+          tenantId: appRecord.tenantId,
+          actorId: payload.actorId,
+          ...(payload.actorUsername !== undefined ? { actorUsername: payload.actorUsername } : {}),
+          ...(payload.diagnostics !== undefined ? { diagnostics: payload.diagnostics } : {}),
+          appId: appRecord.id,
+          appSlug: appRecord.slug,
+          appVersionId: appVersion.id,
+          artifactIdentity: buildResult.artifactIdentity,
+          capabilityGrants,
+        })
+        .catch((error: unknown) => ({
+          status: "failed" as const,
+          message: error instanceof Error ? error.message : "deploy threw an unknown error",
+          durationMs: 0,
+        }));
 
       if (deployResult.status === "failed") {
         deployment = buildFailedDeployment({
@@ -351,7 +368,7 @@ export async function executePromotion(
     }
 
     if (deployment.status === "failed") {
-      await cleanupBuildSandbox(runner, buildAttempt);
+      await cleanupBuildSandbox({ reviewSandboxManager, buildAttempt });
       return finishPromotionFailure({
         repository,
         sessionObject,
@@ -370,7 +387,7 @@ export async function executePromotion(
   // Route cache invalidation is best-effort after the active deployment exists;
   // the one-hour TTL is the prototype safety net if purge enqueueing fails.
   await input.appRouteCacheInvalidator?.purgeAppRoute(appRecord.slug).catch(() => undefined);
-  await cleanupBuildSandbox(runner, buildAttempt);
+  await cleanupBuildSandbox({ reviewSandboxManager, buildAttempt });
   const succeeded = createSuccessfulBuildUpdate({
     buildAttempt: withTerminalPromotionStage(buildAttempt),
     buildSession,
@@ -441,8 +458,10 @@ function hasCompletedPromotionStage(buildAttempt: BuildAttempt, stage: Promotion
     return false;
   }
 
-  return promotionStages.indexOf(buildAttempt.promotion.lastCompletedStage)
-    >= promotionStages.indexOf(stage);
+  return (
+    promotionStages.indexOf(buildAttempt.promotion.lastCompletedStage) >=
+    promotionStages.indexOf(stage)
+  );
 }
 
 function withTerminalPromotionStage(buildAttempt: BuildAttempt): BuildAttempt {
@@ -469,12 +488,13 @@ async function persistPromotedTransition(input: {
     transition: "promoted",
     buildAttempt: input.buildAttempt,
     buildSession: input.buildSession,
-    createEvent: ({ id, sequence }) => createPromotionCompletedEvent({
-      id,
-      buildAttemptId: input.buildAttempt.id,
-      sequence,
-      now: input.now,
-    }),
+    createEvent: ({ id, sequence }) =>
+      createPromotionCompletedEvent({
+        id,
+        buildAttemptId: input.buildAttempt.id,
+        sequence,
+        now: input.now,
+      }),
   });
 }
 
@@ -572,13 +592,19 @@ function buildFailedDeployment(params: {
   };
 }
 
-function cleanupBuildSandbox(
-  runner: ExecutePromotionInput["runner"],
-  buildAttempt: { id: string; previewSandboxName?: string | undefined },
-): Promise<void> {
-  return runner.cleanup(
-    buildAttempt.previewSandboxName === undefined
-      ? buildAttempt.id
-      : { buildId: buildAttempt.id, sandboxName: buildAttempt.previewSandboxName },
-  );
+/**
+ * Terminal review-sandbox cleanup (ADR-0009 / ticket 06). Shared with failure
+ * and archive paths via destroyBuildExecutionState. Does not terminate the
+ * native Workflow — promotion runs inside the completing instance.
+ */
+function cleanupBuildSandbox(input: {
+  reviewSandboxManager: ExecutePromotionInput["reviewSandboxManager"];
+  buildAttempt: { id: string; previewSandboxName?: string | undefined };
+}): Promise<void> {
+  const { reviewSandboxManager, buildAttempt } = input;
+  return destroyBuildExecutionState({
+    buildId: buildAttempt.id,
+    sandboxName: buildAttempt.previewSandboxName,
+    reviewSandboxManager,
+  });
 }

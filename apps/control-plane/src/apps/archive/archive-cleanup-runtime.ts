@@ -1,13 +1,13 @@
 import type { App, BuildProgressEvent } from "@gda/contracts";
+
+import { destroyBuildExecutionState } from "../../builds/destroy-build-execution-state.js";
 import type { BuildSessionObjectStub } from "../../compose.js";
 import type { Services } from "../../compose.js";
-import { createCloudflareWfpClient } from "../../platforms/deploy/wfp-client.js";
-import { createWfpScriptName } from "../../platforms/deploy/identities.js";
+import { createGatekeeperAiCapabilityDeprovisioner } from "../../platforms/ai-gateway.js";
 import type { ArtifactArchiveDeleter } from "../../platforms/artifact-store.js";
-import {
-  createGatekeeperAiCapabilityDeprovisioner,
-} from "../../platforms/ai-gateway.js";
 import { createCloudflareD1Deprovisioner } from "../../platforms/d1-provisioner.js";
+import { createWfpScriptName } from "../../platforms/deploy/identities.js";
+import { createCloudflareWfpClient } from "../../platforms/deploy/wfp-client.js";
 import type { ArchiveCleanupStage } from "./archive-cleanup.js";
 
 /** Resolves the narrow, idempotent product operations used by archive cleanup. */
@@ -33,17 +33,6 @@ export async function createArchiveCleanupStages(input: {
       run: () => cancelNonterminalBuilds(input),
     },
     {
-      name: "delete-push-subscription",
-      run: async () => {
-        if (appRecord.sourceRepository === undefined) return;
-        const artifacts = input.services.artifactsManager;
-        if (artifacts === undefined) throw new Error("Artifacts binding is unavailable");
-        await artifacts.deleteRepositoryPushSubscription({
-          repositoryName: appRecord.sourceRepository.repositoryName ?? appRecord.slug,
-        });
-      },
-    },
-    {
       name: "delete-user-script",
       run: async () => {
         const appName = appRecord.sourceRepository?.repositoryName ?? appRecord.projectName;
@@ -62,7 +51,9 @@ export async function createArchiveCleanupStages(input: {
         if (appRecord.sourceRepository === undefined) return;
         const artifacts = input.services.artifactsManager;
         if (artifacts === undefined) throw new Error("Artifacts binding is unavailable");
-        await artifacts.deleteRepository(appRecord.sourceRepository.repositoryName ?? appRecord.slug);
+        await artifacts.deleteRepository(
+          appRecord.sourceRepository.repositoryName ?? appRecord.slug,
+        );
       },
     },
     {
@@ -76,33 +67,43 @@ export async function createArchiveCleanupStages(input: {
   ];
 }
 
-/** Cancels every queued/running build and closes its durable and live session state. */
+/**
+ * Cancels every queued/running build and closes durable + live session state.
+ * Ephemeral cleanup (workflow terminate + review sandbox destroy) runs before
+ * the durable canceled write so retries re-run interrupted cleanup. BuildAttempt
+ * rows are retained (never deleted) for audit.
+ */
 export async function cancelNonterminalBuilds(input: {
   services: Services;
   appId: string;
 }): Promise<void> {
   const { services } = input;
   const attempts = (await services.repository.listBuildAttempts({})).filter(
-    (attempt) => attempt.appId === input.appId
-      && (
-        attempt.status === "queued"
-        || attempt.status === "running"
-        || (attempt.status === "canceled" && attempt.failureMessage === "app was archived")
-      ),
+    (attempt) =>
+      attempt.appId === input.appId &&
+      (attempt.status === "queued" ||
+        attempt.status === "running" ||
+        (attempt.status === "canceled" && attempt.failureMessage === "app was archived")),
   );
-  const workflow = services.canonicalBuildWorkflow;
+  const workflowManager = services.workflowManager;
   const sessionNamespace = services.buildSessionNamespace;
-  const runner = services.buildRunner;
+  const reviewSandboxManager = services.reviewSandboxManager;
 
   for (const attempt of attempts) {
-    if (attempt.workflowInstanceId !== undefined) {
-      if (workflow === undefined) throw new Error("canonical build workflow binding is unavailable");
-      const instance = await workflow.get(attempt.workflowInstanceId);
-      const instanceStatus = await instance.status();
-      if (!["complete", "errored", "terminated"].includes(instanceStatus.status)) {
-        await instance.terminate();
-      }
-    }
+    // Deterministic independent cleanup: terminate (when manager present) +
+    // destroy review sandbox. Live proof that native terminate alone frees
+    // runner/snapshot resources is deferred (tickets 09/10).
+    await destroyBuildExecutionState({
+      buildId: attempt.id,
+      sandboxName: attempt.previewSandboxName,
+      reviewSandboxManager,
+      ...(workflowManager !== undefined && attempt.workflowInstanceId !== undefined
+        ? {
+            workflowManager,
+            workflowInstanceId: attempt.workflowInstanceId,
+          }
+        : {}),
+    });
 
     const finishedAt = new Date().toISOString();
     if (attempt.buildSessionId !== undefined) {
@@ -110,9 +111,9 @@ export async function cancelNonterminalBuilds(input: {
       if (session !== undefined) {
         await services.repository.saveBuildSession({ ...session, status: "closed" });
       }
-      const liveSession = sessionNamespace?.getByName(attempt.id) as (
-        BuildSessionObjectStub & { closeSession(): Promise<void> }
-      ) | undefined;
+      const liveSession = sessionNamespace?.getByName(attempt.id) as
+        | (BuildSessionObjectStub & { closeSession(): Promise<void> })
+        | undefined;
       await liveSession?.closeSession();
     }
 
@@ -127,10 +128,6 @@ export async function cancelNonterminalBuilds(input: {
       createdAt: finishedAt,
     };
     await services.repository.saveBuildProgressEvents([terminalEvent]);
-
-    if (attempt.previewSandboxName !== undefined) {
-      await runner.cleanup({ buildId: attempt.id, sandboxName: attempt.previewSandboxName });
-    }
 
     // Persist terminal attempt state last so retries repeat any interrupted cleanup.
     await services.repository.saveBuildAttempt({
@@ -160,10 +157,7 @@ async function deprovisionCapabilities(services: Services, appRecord: App): Prom
   }
 }
 
-async function deleteArtifactArchives(
-  services: Services,
-  appId: string,
-): Promise<void> {
+async function deleteArtifactArchives(services: Services, appId: string): Promise<void> {
   const artifactStore = services.artifactStore;
   // The artifact store must support archive deletion (R2-backed stores do;
   // the in-memory stub does not). The original code threw when the R2 bucket
@@ -173,9 +167,10 @@ async function deleteArtifactArchives(
   }
   const repository = services.repository;
   const latestDeployment = await repository.getLatestSuccessfulDeploymentForApp(appId);
-  const appVersion = latestDeployment === undefined
-    ? undefined
-    : await repository.getAppVersion(latestDeployment.appVersionId);
+  const appVersion =
+    latestDeployment === undefined
+      ? undefined
+      : await repository.getAppVersion(latestDeployment.appVersionId);
   const retainedManifestHash = appVersion?.artifactIdentity.manifestHash;
   const appVersions = await repository.listAppVersionsForApp(appId, 10_000);
   const otherManifestHashes = new Set<string>();
@@ -185,10 +180,11 @@ async function deleteArtifactArchives(
       otherManifestHashes.add(version.artifactIdentity.manifestHash);
     }
   }
-  const legacyManifestHashes = [...new Set(
-    appVersions.map((version) => version.artifactIdentity.manifestHash),
-  )].filter((manifestHash) =>
-    manifestHash !== retainedManifestHash && !otherManifestHashes.has(manifestHash)
+  const legacyManifestHashes = [
+    ...new Set(appVersions.map((version) => version.artifactIdentity.manifestHash)),
+  ].filter(
+    (manifestHash) =>
+      manifestHash !== retainedManifestHash && !otherManifestHashes.has(manifestHash),
   );
   await artifactStore.deleteAppArchives({
     appId,
@@ -204,10 +200,7 @@ function isArchiveDeleter(store: unknown): store is ArtifactArchiveDeleter {
   return typeof (store as ArtifactArchiveDeleter)?.deleteAppArchives === "function";
 }
 
-async function requireArchivedApp(
-  repository: Services["repository"],
-  appId: string,
-): Promise<App> {
+async function requireArchivedApp(repository: Services["repository"], appId: string): Promise<App> {
   const appRecord = await repository.getApp(appId);
   if (appRecord === undefined || appRecord.status !== "archived") {
     throw new Error(`archived app was not found: ${appId}`);

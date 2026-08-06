@@ -41,21 +41,11 @@ export interface DatabaseDeprovisioner {
   deprovision(input: DeprovisionDatabaseInput): Promise<void>;
 }
 
-/**
- * Deterministic in-process provisioner.
- *
- * SHIM(deploy-d1): used for Node tests, the in-process smoke runner, and local
- * dev without live WFP config. It performs no account mutation; it derives a
- * stable, clearly-fake database id from the app id so the worker-app deploy seam
- * (provision -> bind `DB` -> deploy) is exercised end to end without touching a
- * Cloudflare account.
- */
-export function createStubDatabaseProvisioner(): DatabaseProvisioner {
+// Deterministic provisioner for tests and local dev without WFP credentials.
+// Returns a clearly-fake database id so it is never mistaken for a live one.
+function createStubDatabaseProvisioner(): DatabaseProvisioner {
   return {
     async provision(input: ProvisionDatabaseInput): Promise<ProvisionDatabaseResult> {
-      // Both stub and live provisioners use `gda-<slug>` for the database name so
-      // the naming is consistent across environments. The stub returns a
-      // deterministic, obviously-fake database id so it is never mistaken for real.
       return { databaseId: `gda-${input.appSlug}` };
     },
   };
@@ -113,9 +103,8 @@ export function createCloudflareD1Provisioner(
       }
 
       const result = body["result"];
-      const databaseId = isRecord(result) && typeof result["uuid"] === "string"
-        ? result["uuid"]
-        : undefined;
+      const databaseId =
+        isRecord(result) && typeof result["uuid"] === "string" ? result["uuid"] : undefined;
 
       if (databaseId === undefined || databaseId.length === 0) {
         throw new Error(`Cloudflare D1 create-database response missing result.uuid`);

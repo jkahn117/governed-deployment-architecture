@@ -17,6 +17,7 @@
  * tenant, so the verified user subject deterministically yields both ids.
  */
 import { createRemoteJWKSet, jwtVerify } from "jose";
+
 import { isRecord } from "./lib.js";
 
 // Resolved, trustworthy caller. `actorId` is always present so services can
@@ -186,12 +187,7 @@ function resolveDevCaller(request: Request): CallerResolution {
 export function extractForwardableAuthHeaders(request: Request): Record<string, string> {
   const headers: Record<string, string> = {};
 
-  for (const name of [
-    ACCESS_JWT_HEADER,
-    DEV_TENANT_HEADER,
-    DEV_ACTOR_HEADER,
-    DEV_EMAIL_HEADER,
-  ]) {
+  for (const name of [ACCESS_JWT_HEADER, DEV_TENANT_HEADER, DEV_ACTOR_HEADER, DEV_EMAIL_HEADER]) {
     const value = request.headers.get(name);
 
     if (value !== null) {

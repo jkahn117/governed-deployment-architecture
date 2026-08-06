@@ -1,10 +1,10 @@
 import type { App } from "@gda/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { createInMemoryControlPlaneRepository } from "../src/platforms/repository/repository.js";
 import { queryAppDatabase } from "../src/apps/query-app-database.js";
 import { compose } from "../src/compose.js";
 import type { CallerContext } from "../src/identity.js";
+import { createInMemoryControlPlaneRepository } from "../src/platforms/repository/repository.js";
 
 const caller: CallerContext = { tenantId: "tenant-1", actorId: "actor-1" };
 
@@ -29,7 +29,12 @@ function workerApp(overrides: Partial<App> = {}): App {
     platformHostname: "catalog.apps.gda.local",
     status: "active",
     capabilityGrants: [
-      { capability: "d1", resourceRef: "db-uuid-123", status: "enabled", grantedAt: "2026-06-15T00:00:00.000Z" },
+      {
+        capability: "d1",
+        resourceRef: "db-uuid-123",
+        status: "enabled",
+        grantedAt: "2026-06-15T00:00:00.000Z",
+      },
     ],
     createdAt: "2026-06-15T00:00:00.000Z",
     updatedAt: "2026-06-15T00:00:00.000Z",
@@ -93,16 +98,15 @@ describe("queryAppDatabase", () => {
 
   it("proxies SQL to the D1 query API and returns statement results", async () => {
     const repository = await withApp(workerApp());
-    const fetchMock = vi.fn(async () =>
-      new Response(
-        JSON.stringify({
-          success: true,
-          result: [
-            { results: [{ id: 1, name: "Mug" }], success: true, meta: { rows_read: 1 } },
-          ],
-        }),
-        { status: 200 },
-      ),
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            result: [{ results: [{ id: 1, name: "Mug" }], success: true, meta: { rows_read: 1 } }],
+          }),
+          { status: 200 },
+        ),
     );
     vi.stubGlobal("fetch", fetchMock);
 
@@ -150,14 +154,15 @@ describe("queryAppDatabase", () => {
 
   it("blocks broad deletes but allows deletes scoped by WHERE", async () => {
     const repository = await withApp(workerApp());
-    const fetchMock = vi.fn(async () =>
-      new Response(
-        JSON.stringify({
-          success: true,
-          result: [{ results: [], success: true, meta: { rows_written: 1 } }],
-        }),
-        { status: 200 },
-      ),
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            result: [{ results: [], success: true, meta: { rows_written: 1 } }],
+          }),
+          { status: 200 },
+        ),
     );
     vi.stubGlobal("fetch", fetchMock);
 

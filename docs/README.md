@@ -5,7 +5,7 @@ Active docs stay focused on the current deployment prototype and demo path. Arch
 ## Runbooks
 
 - [`deployment.md`](deployment.md): Cloudflare account resources, Worker config, secrets, Access Managed OAuth setup, deploy commands, app-router setup, and live smoke.
-- [`local-live-test.md`](local-live-test.md): local Worker and smoke test workflow.
+- [`local-live-test.md`](local-live-test.md): local Worker development and verification workflow.
 - [`demo-flow.md`](demo-flow.md): end-user remote MCP flow for model-driven app deployment.
 
 ## Model Skills

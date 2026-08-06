@@ -1,10 +1,7 @@
+import { type OperationId, type OperationResponse, operationCatalog } from "@gda/operations";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import {
-  type OperationId,
-  type OperationResponse,
-  operationCatalog,
-} from "@gda/operations";
 import { z } from "zod";
+
 import { extractForwardableAuthHeaders } from "../identity.js";
 import type { ControlPlaneHono } from "./auth.js";
 
@@ -44,11 +41,7 @@ export async function handleControlPlaneMcpRequest(input: {
   });
   const handler = createMcpHandler(server, { route: "/mcp" });
 
-  return handler(
-    input.request,
-    input.env,
-    input.executionCtx ?? createNoopExecutionContext(),
-  );
+  return handler(input.request, input.env, input.executionCtx ?? createNoopExecutionContext());
 }
 
 // Builds a per-request MCP server so transport state cannot leak between clients.
@@ -87,9 +80,7 @@ function createControlPlaneMcpServer(
       async (args) => {
         const callerInput = z.object(spec.inputSchema).parse(args);
         const body = spec.toRequestBody(callerInput);
-        return mcpJson(
-          await invokeMcpOperation(id, body, operationTransport),
-        );
+        return mcpJson(await invokeMcpOperation(id, body, operationTransport));
       },
     );
   }
@@ -110,7 +101,9 @@ function createControlPlaneMcpServer(
         "Once approved it promotes to the productionUrl from get_deployment_instructions. " +
         "Call repeatedly if the build is still running and this call times out.",
       inputSchema: {
-        buildAttemptId: z.string().describe("Build attempt id returned by find_build_attempt_by_source."),
+        buildAttemptId: z
+          .string()
+          .describe("Build attempt id returned by find_build_attempt_by_source."),
         maxWaitSeconds: z
           .number()
           .int()

@@ -193,15 +193,15 @@ safety net (one hour) applies.
 The original draft of this ADR proposed using the Cache API (`caches.default`).
 The table below explains why Workers Cache is preferred:
 
-| Property | Workers Cache | Cache API (`caches.default`) |
-|---|---|---|
-| Configuration | `wrangler.jsonc` + `Cache-Control` headers | Explicit `put/match/delete` in Worker code |
-| Tiered caching | Yes — lower + upper tier automatically | No — local PoP only |
-| Request collapsing | Yes | No |
-| `stale-while-revalidate` | Yes | Not supported in `put/match` |
-| Invalidation scope | Global (`ctx.cache.purge`) | Local PoP only (`cache.delete`) |
-| Custom domain required | No | Yes (`.workers.dev` has no functional `cache.put`) |
-| Applies to RPC methods | No — `fetch()` only | Yes — manual, any code path |
+| Property                 | Workers Cache                              | Cache API (`caches.default`)                       |
+| ------------------------ | ------------------------------------------ | -------------------------------------------------- |
+| Configuration            | `wrangler.jsonc` + `Cache-Control` headers | Explicit `put/match/delete` in Worker code         |
+| Tiered caching           | Yes — lower + upper tier automatically     | No — local PoP only                                |
+| Request collapsing       | Yes                                        | No                                                 |
+| `stale-while-revalidate` | Yes                                        | Not supported in `put/match`                       |
+| Invalidation scope       | Global (`ctx.cache.purge`)                 | Local PoP only (`cache.delete`)                    |
+| Custom domain required   | No                                         | Yes (`.workers.dev` has no functional `cache.put`) |
+| Applies to RPC methods   | No — `fetch()` only                        | Yes — manual, any code path                        |
 
 The Cache API remains available and is still the right tool when fine-grained
 programmatic control is needed (e.g. caching POST responses by hashing the
@@ -246,12 +246,12 @@ invocations are normally free; once `cache: { enabled: true }` is set on the
 callee, every invocation — including cache hits — is billed at the standard
 Workers request rate. Cache hits do not consume CPU time.
 
-| | Current (no cache) | With Workers Cache |
-|---|---|---|
-| App-router inbound request | Billed | Billed |
-| `AppDirectoryEntrypoint` invocation | Free (service binding) | Billed (cache enabled) |
-| `AppDirectoryEntrypoint` CPU on cache hit | Billed (DO read every time) | Not billed |
-| `AppDirectoryEntrypoint` CPU on cache miss | Billed | Billed |
+|                                            | Current (no cache)          | With Workers Cache     |
+| ------------------------------------------ | --------------------------- | ---------------------- |
+| App-router inbound request                 | Billed                      | Billed                 |
+| `AppDirectoryEntrypoint` invocation        | Free (service binding)      | Billed (cache enabled) |
+| `AppDirectoryEntrypoint` CPU on cache hit  | Billed (DO read every time) | Not billed             |
+| `AppDirectoryEntrypoint` CPU on cache miss | Billed                      | Billed                 |
 
 At high traffic with a high hit ratio, saved CPU time outweighs the added
 request cost. Cache hits also eliminate the DO SQL read (`getAppBySlug`) on

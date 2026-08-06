@@ -1,9 +1,11 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { Check, Copy, GitBranch, Plug } from "lucide-react";
 import type { SourceRepository } from "@gda/contracts";
+import { Check, Copy, GitBranch, Plug } from "lucide-react";
+import { useEffect, useState } from "react";
 
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import {
   Card,
   CardAction,
@@ -20,8 +22,6 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 
 // Source repository section (read-only, "bonus" view). Shows the Artifacts
 // coordinates the control plane records for the app once source preparation has
@@ -63,8 +63,8 @@ export function RepoSection({
         ) : (
           <>
             <p className="text-muted-foreground">
-              Pushes to the deploy branch are accepted by the control plane and
-              trigger governed build attempts.
+              Pushes to the deploy branch are accepted by the control plane and trigger governed
+              build attempts.
             </p>
             <Field label="Namespace">
               <code>{sourceRepository.artifactsNamespace}</code>
@@ -87,11 +87,7 @@ export function RepoSection({
 
 // Compact actions for the git remote: copy the URL, or open the connect guide.
 // Keeps the long URL out of the layout while still making it usable.
-function GitRemoteActions({
-  sourceRepository,
-}: {
-  sourceRepository: SourceRepository;
-}) {
+function GitRemoteActions({ sourceRepository }: { sourceRepository: SourceRepository }) {
   const [copied, setCopied] = useState(false);
 
   // Reset the "Copied" confirmation shortly after it is shown.
@@ -129,11 +125,7 @@ function GitRemoteActions({
 // local git repo to the prepared Artifacts remote and trigger a governed build:
 // pushes to the deploy branch are accepted by the control plane and open a build
 // attempt.
-function ConnectGuideDialog({
-  sourceRepository,
-}: {
-  sourceRepository: SourceRepository;
-}) {
+function ConnectGuideDialog({ sourceRepository }: { sourceRepository: SourceRepository }) {
   return (
     <Dialog>
       <DialogTrigger asChild>
@@ -158,8 +150,8 @@ function ConnectGuideDialog({
             git push gda {sourceRepository.deployBranch}
           </Step>
           <Step index={3} label="Watch the build">
-            The control plane accepts the push and opens a build attempt in the
-            Build &amp; preview panel.
+            The control plane accepts the push and opens a build attempt in the Build &amp; preview
+            panel.
           </Step>
         </ol>
       </DialogContent>
@@ -186,7 +178,7 @@ function Step({
         {index}. {label}
       </p>
       {command ? (
-        <pre className="bg-muted rounded-md p-2 text-xs whitespace-pre-wrap break-all">
+        <pre className="bg-muted rounded-md p-2 text-xs break-all whitespace-pre-wrap">
           <code>{children}</code>
         </pre>
       ) : (
@@ -196,13 +188,7 @@ function Step({
   );
 }
 
-function Field({
-  label,
-  children,
-}: {
-  label: string;
-  children: React.ReactNode;
-}) {
+function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="flex flex-wrap items-baseline justify-between gap-2">
       <span className="text-muted-foreground">{label}</span>

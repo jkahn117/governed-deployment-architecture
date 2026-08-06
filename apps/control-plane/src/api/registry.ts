@@ -2,6 +2,7 @@ import { listTemplatesResponseSchema } from "@gda/contracts";
 import { type OperationId, operationCatalog } from "@gda/operations";
 import { listTemplates } from "@gda/template-registry";
 import type { z } from "zod";
+
 import {
   createApp,
   getAppDeploymentInstructions,
@@ -10,19 +11,13 @@ import {
   prepareSourceRepository,
 } from "../apps/application-manager.js";
 import { archiveApp } from "../apps/archive/archive-app.js";
-import { diffAppSource } from "../apps/source-diff.js";
-import { getAppLogs } from "../apps/get-app-logs.js";
 import { getAppConfig } from "../apps/get-app-config.js";
-import { getTenantAiUsageMetrics } from "../apps/tenant-ai-usage-metrics.js";
-import { getTenantQuotaUsage } from "../apps/tenant-quota.js";
+import { getAppLogs } from "../apps/get-app-logs.js";
 import { getPlatformOverview } from "../apps/platform-overview.js";
 import { queryAppDatabase } from "../apps/query-app-database.js";
-import type { ControlPlaneHono } from "./auth.js";
-import { getCaller, getDiagnostics, getRepository, getServices } from "./auth.js";
-import { type JsonResult, parseJsonBody, validationError } from "./json.js";
-import type { CallerContext } from "../identity.js";
-import { logger } from "../lib.js";
-import type { OperationDiagnostics } from "../diagnostics.js";
+import { diffAppSource } from "../apps/source-diff.js";
+import { getTenantAiUsageMetrics } from "../apps/tenant-ai-usage-metrics.js";
+import { getTenantQuotaUsage } from "../apps/tenant-quota.js";
 import { approveBuild } from "../builds/approve-build.js";
 import {
   findBuildAttemptBySource,
@@ -31,10 +26,14 @@ import {
   listAppPolicyDecisions,
   listAppVersions,
 } from "../builds/build-queries.js";
-import { enqueueMockArtifactsPush } from "../builds/enqueue-mock-artifacts-push.js";
-import { simulateSourcePush } from "../builds/start-build.js";
-import type { ControlPlaneRepository } from "../platforms/repository/repository.js";
 import type { Services } from "../compose.js";
+import type { OperationDiagnostics } from "../diagnostics.js";
+import type { CallerContext } from "../identity.js";
+import { logger } from "../lib.js";
+import type { ControlPlaneRepository } from "../platforms/repository/repository.js";
+import type { ControlPlaneHono } from "./auth.js";
+import { getCaller, getDiagnostics, getRepository, getServices } from "./auth.js";
+import { type JsonResult, parseJsonBody, validationError } from "./json.js";
 
 /**
  * Operation registry: the Worker-bound half of the operation catalog.
@@ -72,9 +71,7 @@ function listTemplatesOperation(): JsonResult {
 // Requires exactly one handler per catalog id, each typed to that operation's
 // request contract. Missing or mistyped handlers are compile errors.
 type OperationHandlers = {
-  [Id in OperationId]: OperationHandler<
-    z.infer<(typeof operationCatalog)[Id]["requestSchema"]>
-  >;
+  [Id in OperationId]: OperationHandler<z.infer<(typeof operationCatalog)[Id]["requestSchema"]>>;
 };
 
 const operationHandlers: OperationHandlers = {
@@ -85,14 +82,12 @@ const operationHandlers: OperationHandlers = {
   getAppDeploymentInstructions,
   prepareSourceRepository,
   mintSourceRepositoryCredential,
-  simulateSourcePush,
   queryAppDatabase,
   findBuildAttemptBySource,
   getCurrentBuildForApp,
   getPlatformOverview,
   approveBuild,
   getBuildSessionSnapshot,
-  enqueueMockArtifactsPush,
   listAppPolicyDecisions,
   listAppVersions,
   diffAppSource,

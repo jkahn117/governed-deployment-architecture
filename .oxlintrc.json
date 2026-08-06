@@ -1,0 +1,48 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "oxc", "import", "unicorn", "react", "jsx-a11y"],
+  "env": {
+    "node": true
+  },
+  "categories": {
+    "correctness": "error",
+    "suspicious": "warn"
+  },
+  "rules": {
+    "typescript/no-explicit-any": "warn",
+    "typescript/consistent-type-imports": "warn",
+    "import/no-default-export": "off",
+    "react/react-in-jsx-scope": "off"
+  },
+  "ignorePatterns": [
+    "**/worker-configuration.d.ts",
+    "**/.wrangler/**",
+    "**/dist/**",
+    "**/build/**",
+    "**/.next/**",
+    "**/.vinext/**",
+    "**/.turbo/**"
+  ],
+  "overrides": [
+    {
+      "files": ["**/*.test.ts", "**/test/**/*.ts"],
+      "plugins": ["vitest"],
+      "env": {
+        "vitest": true
+      },
+      "rules": {
+        "vitest/no-focused-tests": "error",
+        "vitest/require-mock-type-parameters": "warn",
+        "vitest/no-conditional-expect": "warn",
+        "vitest/require-to-throw-message": "warn"
+      }
+    },
+    {
+      "files": ["apps/dashboard/**/*.{ts,tsx}"],
+      "rules": {
+        "react/jsx-key": "error",
+        "react/no-danger": "warn"
+      }
+    }
+  ]
+}

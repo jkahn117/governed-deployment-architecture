@@ -1,17 +1,11 @@
 "use client";
 
-import { useState, useTransition } from "react";
 import type { WfpDeployedConfig } from "@gda/contracts";
 import { Settings2 } from "lucide-react";
+import { useState, useTransition } from "react";
 
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { getAppConfigAction } from "@/lib/actions";
 
 /**
@@ -66,18 +60,12 @@ export function ConfigTab({
               Deployed configuration
             </CardTitle>
             <CardDescription className="mt-1">
-              The settings your app is running with right now. You don&apos;t write
-              this file — the platform builds it for you at deploy time, once your
-              changes pass review, and fills in the database, AI access, and logging
-              your app was approved to use.
+              The settings your app is running with right now. You don&apos;t write this file — the
+              platform builds it for you at deploy time, once your changes pass review, and fills in
+              the database, AI access, and logging your app was approved to use.
             </CardDescription>
           </div>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={refresh}
-            disabled={pending}
-          >
+          <Button variant="outline" size="sm" onClick={refresh} disabled={pending}>
             {pending ? "Refreshing…" : "Refresh"}
           </Button>
         </div>
@@ -90,10 +78,8 @@ export function ConfigTab({
             Nothing to show yet. This appears after your first deploy.
           </p>
         ) : (
-          <pre className="overflow-x-auto rounded-md border bg-muted/30 p-4 text-xs leading-relaxed">
-            <code className="font-mono">
-              {JSON.stringify(config, null, 2)}
-            </code>
+          <pre className="bg-muted/30 overflow-x-auto rounded-md border p-4 text-xs leading-relaxed">
+            <code className="font-mono">{JSON.stringify(config, null, 2)}</code>
           </pre>
         )}
       </CardContent>

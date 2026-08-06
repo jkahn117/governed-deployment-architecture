@@ -4,7 +4,6 @@
   "private": true,
   "license": "Unlicense",
   "type": "module",
-  "packageManager": "pnpm@11.3.0",
   "scripts": {
     "bootstrap:template-repos": "pnpm --filter @gda/control-plane run bootstrap:template-repos --",
     "deploy": "tsx scripts/deployment.ts deploy",
@@ -12,19 +11,22 @@
     "deployment:prepare": "tsx scripts/deployment.ts prepare",
     "deployment:verify": "tsx scripts/deployment.ts verify",
     "dev": "pnpm --filter @gda/control-plane --filter @gda/dashboard --parallel dev",
+    "fmt": "oxfmt",
+    "fmt:check": "oxfmt --check",
+    "lint": "oxlint",
+    "lint:fix": "oxlint --fix",
     "live:artifacts-event": "bash scripts/live-artifacts-event-smoke.sh",
-    "live:tenant-app": "bash scripts/live-tenant-app-smoke.sh",
     "publish:repos": "tsx scripts/publish-repos.ts",
-    "smoke:control-plane": "pnpm --filter @gda/control-plane run smoke",
-    "smoke:control-plane:live": "pnpm --filter @gda/control-plane run smoke:live",
-    "smoke:control-plane:live:artifacts": "pnpm --filter @gda/control-plane run smoke:live:artifacts",
     "test:deployment": "tsx --test test/deployment.test.ts",
     "typecheck": "tsc --project tsconfig.json && pnpm -r --if-present typecheck"
   },
   "devDependencies": {
     "@types/node": "25.9.2",
     "jsonc-parser": "^3.3.1",
+    "oxfmt": "^0.62.0",
+    "oxlint": "^1.77.0",
     "tsx": "^4.22.4",
     "typescript": "6.0.3"
-  }
+  },
+  "packageManager": "pnpm@11.3.0"
 }

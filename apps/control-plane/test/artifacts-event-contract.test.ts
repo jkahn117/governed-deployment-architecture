@@ -2,7 +2,7 @@ import { artifactsRepoPushedEventSchema } from "@gda/contracts";
 import { describe, expect, it } from "vitest";
 
 /**
- * Real Artifacts event contract accepted by the queue consumer.
+ * Real Artifacts event contract accepted by direct Workflow intake.
  *
  * The event shape comes from Queues event subscriptions. Regression coverage is
  * important because the mock push event intentionally has a different local-only

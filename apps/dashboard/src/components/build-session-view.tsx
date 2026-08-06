@@ -1,26 +1,20 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { useAgent } from "agents/react";
-import { FileText, Hammer, Rocket } from "lucide-react";
 import type {
   BuildAttempt,
   BuildProgressEvent,
   BuildSession,
   BuildSourceChangeSummary,
 } from "@gda/contracts";
+import { useAgent } from "agents/react";
+import { FileText, Hammer, Rocket } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 
-import {
-  Card,
-  CardAction,
-  CardContent,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import { LocalTime } from "@/components/local-time";
+import { BuildAttemptStatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { BuildAttemptStatusBadge } from "@/components/status-badge";
-import { LocalTime } from "@/components/local-time";
+import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { approveBuildAction } from "@/lib/actions";
 import { formatDuration, shortCommitSha } from "@/lib/utils";
 
@@ -72,8 +66,7 @@ export function BuildSessionView({
 }) {
   const [buildAttempt, setBuildAttempt] = useState(initialBuildAttempt);
   const [buildSession, setBuildSession] = useState(initialBuildSession);
-  const [events, setEvents] =
-    useState<BuildProgressEvent[]>(initialBuildEvents);
+  const [events, setEvents] = useState<BuildProgressEvent[]>(initialBuildEvents);
   const [socketState, setSocketState] = useState<SocketState>(
     websocketUrl === undefined ? "idle" : "connecting",
   );
@@ -99,20 +92,14 @@ export function BuildSessionView({
   // signal rather than polling. We track the previous status in a ref so the
   // callback fires only on the transition, not on every render — and not on mount
   // when the build is already terminal.
-  const previousStatusRef = useRef<BuildAttempt["status"] | undefined>(
-    initialBuildAttempt?.status,
-  );
+  const previousStatusRef = useRef<BuildAttempt["status"] | undefined>(initialBuildAttempt?.status);
 
   useEffect(() => {
     const status = buildAttempt?.status;
     const previousStatus = previousStatusRef.current;
     previousStatusRef.current = status;
 
-    if (
-      status !== undefined &&
-      status !== previousStatus &&
-      terminalBuildStatuses.has(status)
-    ) {
+    if (status !== undefined && status !== previousStatus && terminalBuildStatuses.has(status)) {
       onBuildSettled?.();
     }
   }, [buildAttempt?.status, onBuildSettled]);
@@ -122,12 +109,8 @@ export function BuildSessionView({
     // Agent state is transient and may be empty after session expiry or when an
     // older build has no retained live state. Keep the durable server snapshot in
     // place instead of letting an empty WebSocket update erase useful build data.
-    setBuildAttempt(
-      (currentBuildAttempt) => state.buildAttempt ?? currentBuildAttempt,
-    );
-    setBuildSession(
-      (currentBuildSession) => state.buildSession ?? currentBuildSession,
-    );
+    setBuildAttempt((currentBuildAttempt) => state.buildAttempt ?? currentBuildAttempt);
+    setBuildSession((currentBuildSession) => state.buildSession ?? currentBuildSession);
     setEvents((currentEvents) =>
       state.buildEvents.length > 0 ? state.buildEvents : currentEvents,
     );
@@ -136,8 +119,7 @@ export function BuildSessionView({
   // The preview gate is open only while the Workflow is running and waiting for
   // human approval. Once promoted, the sandbox preview is cleaned up.
   const awaitingApproval =
-    buildAttempt?.status === "running" &&
-    buildAttempt.previewExpiresAt !== undefined;
+    buildAttempt?.status === "running" && buildAttempt.previewExpiresAt !== undefined;
 
   // Extract the structured source-change summary from the event stream. There is
   // at most one "source-change-summary" event per build; find the first match.
@@ -199,9 +181,7 @@ export function BuildSessionView({
           {sourceSummary?.kind === "artifacts-checkout" ? (
             <Badge variant="secondary">Source repo</Badge>
           ) : null}
-          {agentConnection.available ? (
-            <SocketIndicator state={socketState} />
-          ) : null}
+          {agentConnection.available ? <SocketIndicator state={socketState} /> : null}
           <BuildAttemptStatusBadge status={buildAttempt.status} />
         </CardAction>
       </CardHeader>
@@ -210,8 +190,8 @@ export function BuildSessionView({
             dropped; the durable snapshot below stays accurate either way. */}
         {socketState === "unavailable" ? (
           <p className="text-destructive text-xs">
-            Live updates unavailable — events are not streaming from the
-            build-session Agent. The snapshot below is still accurate.
+            Live updates unavailable — events are not streaming from the build-session Agent. The
+            snapshot below is still accurate.
           </p>
         ) : null}
 
@@ -265,24 +245,12 @@ export function BuildSessionView({
               </a>
             ) : null}
             <div className="flex items-center gap-3">
-              <Button
-                size="sm"
-                onClick={onApprove}
-                disabled={approveState.kind === "pending"}
-              >
+              <Button size="sm" onClick={onApprove} disabled={approveState.kind === "pending"}>
                 <Rocket />
-                {approveState.kind === "pending"
-                  ? "Approving…"
-                  : "Approve & deploy"}
+                {approveState.kind === "pending" ? "Approving…" : "Approve & deploy"}
               </Button>
               {approveState.kind === "done" ? (
-                <span
-                  className={
-                    approveState.ok
-                      ? "text-muted-foreground"
-                      : "text-destructive"
-                  }
-                >
+                <span className={approveState.ok ? "text-muted-foreground" : "text-destructive"}>
                   {approveState.message}
                 </span>
               ) : null}
@@ -291,50 +259,35 @@ export function BuildSessionView({
         ) : null}
 
         {/* Source changes: shows the reviewer what changed before they approve. */}
-        {sourceSummary !== undefined ? (
-          <SourceChangesCard summary={sourceSummary} />
-        ) : null}
+        {sourceSummary !== undefined ? <SourceChangesCard summary={sourceSummary} /> : null}
 
         {/* Staged build progress events, newest first. The list is height-capped
             and scrolls so a long build does not push the card below the fold. */}
         <div>
-          <p className="text-muted-foreground mb-2 font-medium">
-            Progress timeline
-          </p>
+          <p className="text-muted-foreground mb-2 font-medium">Progress timeline</p>
           {events.length === 0 ? (
             <p className="text-muted-foreground">No progress events yet.</p>
           ) : (
-            <ol className="max-h-72 space-y-3 overflow-y-auto border-l pl-4 pr-1">
+            <ol className="max-h-72 space-y-3 overflow-y-auto border-l pr-1 pl-4">
               {[...events].reverse().map((event) => {
                 // Fall back to a neutral style: live WebSocket events are not
                 // schema-validated client-side, so guard against any unexpected
                 // status rather than letting an undefined lookup crash the view.
-                const stageStyle =
-                  STAGE_STATUS_STYLES[event.status] ?? NEUTRAL_STAGE_STYLE;
+                const stageStyle = STAGE_STATUS_STYLES[event.status] ?? NEUTRAL_STAGE_STYLE;
                 return (
                   <li key={event.id} className="relative space-y-1">
                     <span
-                      className={`absolute -left-5.25 top-1 size-2 rounded-full border ${stageStyle.dot}`}
+                      className={`absolute top-1 -left-5.25 size-2 rounded-full border ${stageStyle.dot}`}
                     />
                     <div className="flex flex-wrap items-center gap-2">
-                      <Badge
-                        variant="outline"
-                        className={`shrink-0 ${stageStyle.badge}`}
-                      >
+                      <Badge variant="outline" className={`shrink-0 ${stageStyle.badge}`}>
                         {event.stage}
                       </Badge>
-                      <span className="text-muted-foreground">
-                        {event.status}
-                      </span>
-                      <span className="text-muted-foreground text-xs">
-                        #{event.sequence + 1}
-                      </span>
+                      <span className="text-muted-foreground">{event.status}</span>
+                      <span className="text-muted-foreground text-xs">#{event.sequence + 1}</span>
                     </div>
                     <p className="break-all">{event.message}</p>
-                    <LocalTime
-                      value={event.createdAt}
-                      className="text-muted-foreground text-xs"
-                    />
+                    <LocalTime value={event.createdAt} className="text-muted-foreground text-xs" />
                   </li>
                 );
               })}
@@ -373,13 +326,9 @@ function BuildSessionAgentSubscriber({
 
 // Color accents for build progress events, keyed by stage status so the timeline
 // reads at a glance: amber queued, blue in-flight, emerald done, rose failed.
-const STAGE_STATUS_STYLES: Record<
-  BuildProgressEvent["status"],
-  { badge: string; dot: string }
-> = {
+const STAGE_STATUS_STYLES: Record<BuildProgressEvent["status"], { badge: string; dot: string }> = {
   pending: {
-    badge:
-      "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400",
+    badge: "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400",
     dot: "border-amber-500 bg-amber-500/40",
   },
   running: {
@@ -387,8 +336,7 @@ const STAGE_STATUS_STYLES: Record<
     dot: "border-blue-500 bg-blue-500/40",
   },
   completed: {
-    badge:
-      "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
+    badge: "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
     dot: "border-emerald-500 bg-emerald-500/40",
   },
   failed: {
@@ -442,12 +390,8 @@ function createAgentConnection(input: {
 
 // Walks the event list and returns the sourceSummary payload from the first
 // "source-change-summary" event, or undefined if none has been emitted yet.
-function extractSourceSummary(
-  events: BuildProgressEvent[],
-): BuildSourceChangeSummary | undefined {
-  const summaryEvent = events.find(
-    (event) => event.stage === "source-change-summary",
-  );
+function extractSourceSummary(events: BuildProgressEvent[]): BuildSourceChangeSummary | undefined {
+  const summaryEvent = events.find((event) => event.stage === "source-change-summary");
 
   return summaryEvent?.sourceSummary;
 }
@@ -455,11 +399,7 @@ function extractSourceSummary(
 // Renders the structured source-change diff summary for reviewers. Shown between
 // the preview approve button and the progress timeline so it is the first thing
 // a reviewer sees when the preview is ready.
-function SourceChangesCard({
-  summary,
-}: {
-  summary: BuildSourceChangeSummary;
-}) {
+function SourceChangesCard({ summary }: { summary: BuildSourceChangeSummary }) {
   if (summary.kind === "template-baseline") {
     return (
       <div className="space-y-3 rounded-lg border p-3">
@@ -499,18 +439,14 @@ function SourceChangesCard({
 // because by the time a reviewer sees this card the policy has already been
 // applied, so re-stating the rules adds noise rather than information. The
 // control plane still emits both facts on the event for audit purposes.
-function SourceChangesHeader({
-  summary,
-}: {
-  summary: BuildSourceChangeSummary;
-}) {
+function SourceChangesHeader({ summary }: { summary: BuildSourceChangeSummary }) {
   const filesChanged = summary.kind === "template-baseline" ? undefined : summary.filesChanged;
   const policyDecisionId = summary.sourcePolicyBoundary?.policyDecisionId;
 
   return (
     <div className="flex flex-wrap items-baseline justify-between gap-2">
       <p className="flex items-center gap-2 font-medium">
-        <FileText className="size-4 text-muted-foreground" />
+        <FileText className="text-muted-foreground size-4" />
         Source changes
         {filesChanged !== undefined ? (
           <span className="text-muted-foreground text-xs font-normal">
@@ -527,18 +463,10 @@ function SourceChangesHeader({
   );
 }
 
-function Field({
-  label,
-  children,
-}: {
-  label: string;
-  children: React.ReactNode;
-}) {
+function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="space-y-1">
-      <p className="text-muted-foreground text-xs font-medium uppercase tracking-wide">
-        {label}
-      </p>
+      <p className="text-muted-foreground text-xs font-medium tracking-wide uppercase">{label}</p>
       <div className="break-all">{children}</div>
     </div>
   );

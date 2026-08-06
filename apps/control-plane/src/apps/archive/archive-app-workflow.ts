@@ -1,7 +1,8 @@
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from "cloudflare:workers";
-import { runArchiveCleanupStages } from "./archive-cleanup.js";
-import { createArchiveCleanupStages } from "./archive-cleanup-runtime.js";
+
 import { compose } from "../../compose.js";
+import { createArchiveCleanupStages } from "./archive-cleanup-runtime.js";
+import { runArchiveCleanupStages } from "./archive-cleanup.js";
 
 /** Minimal durable payload; the Workflow reloads all mutable app state. */
 export type ArchiveAppWorkflowPayload = { appId: string };
@@ -26,11 +27,12 @@ export class ArchiveAppWorkflow extends WorkflowEntrypoint<Env, ArchiveAppWorkfl
       appId: event.payload.appId,
       workflowInstanceId: event.instanceId,
       stages,
-      runStep: (name, action) => step.do(
-        `archive app: ${name}`,
-        { retries: { limit: 3, delay: "5 seconds", backoff: "exponential" } },
-        action,
-      ),
+      runStep: (name, action) =>
+        step.do(
+          `archive app: ${name}`,
+          { retries: { limit: 3, delay: "5 seconds", backoff: "exponential" } },
+          action,
+        ),
     });
   }
 }

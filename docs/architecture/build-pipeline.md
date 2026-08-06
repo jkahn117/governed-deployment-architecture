@@ -17,28 +17,28 @@ one step after human approval (internal checkpointing handles promotion retry).
 
 ### Two observability channels
 
-| Channel | Audience | Source |
-| --- | --- | --- |
-| Workflow steps | Operators (Cloudflare dashboard) | `step.do` names / status |
-| Build-session events | Tenants (app dashboard) | `onStage` → build progress events |
+| Channel              | Audience                         | Source                            |
+| -------------------- | -------------------------------- | --------------------------------- |
+| Workflow steps       | Operators (Cloudflare dashboard) | `step.do` names / status          |
+| Build-session events | Tenants (app dashboard)          | `onStage` → build progress events |
 
 Both remain. The dashboard does not consume Workflow step status.
 
 ### Workflow steps vs runner methods vs orchestration
 
-| Workflow `step.do` | Retries | Who runs it |
-| --- | --- | --- |
-| checkout and install | 2 | Setup + `BuildRunner.checkoutAndInstall()` (checkout, source-change policy, validate-template placeholder, install) |
-| run build | 1 | `BuildRunner.build()` |
-| publish artifact | 2 | `BuildRunner.publishArtifact()` |
-| validate artifact contract | 0 (non-retryable) | Orchestration: `evaluateArtifactContract` — **not** a runner method |
-| serve preview | 1 | `BuildRunner.servePreview()` |
-| store artifact | 1 | Orchestration: `readArtifactArchive` + `ArtifactStore.put` + preview-ready |
-| wait for human approval | — | `waitForEvent` |
-| promote to production | 2 | `executePromotion` (one step; internal stages) |
-
-A thin `BuildRunner.run()` still composes checkout → build → publish for expand-phase
-callers/tests; the Workflow uses the hybrid methods directly.
+| Workflow operation                                       | Who runs it                                                                         |
+| -------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| claim canonical build                                    | Direct Artifacts intake atomically claims queued lifecycle state                    |
+| prepare source inspection                                | Durable setup resolves app, template, and source handoff                            |
+| inspect governed source                                  | Official CI runner checks out the pushed commit and reports `before..after` changes |
+| evaluate and persist source policy                       | Control-plane policy boundary, before tenant-controlled commands                    |
+| install governed dependencies                            | Official CI runner after platform overlay                                           |
+| run governed build                                       | Official CI runner executes the template build command                              |
+| inspect governed output                                  | Official CI runner reports output facts                                             |
+| validate artifact contract                               | Control-plane artifact contract boundary                                            |
+| restore review snapshot / serve preview / store artifact | Retained review sandbox plus durable Artifact Store custody                         |
+| wait for human approval                                  | `waitForEvent`                                                                      |
+| promote to production                                    | `executePromotion` after approval                                                   |
 
 ### Sandbox continuity
 
@@ -50,23 +50,16 @@ successful promotion. Approval wait is after store-artifact (archive is already 
 
 ```text
 push (deploy branch)
-  -> queue consumer -> Workflow
+  -> direct Artifacts trigger -> Workflow
   --- build phase (per-stage Workflow steps) --------------------------
-  [step] checkout and install
-    checkout-source        clone tenant fork @ commit + platform overlay
-    source-change-policy   git diff before..after -> evaluateSourceChangePolicy
-    validate-template      (placeholder today)
-    install-dependencies   pnpm install in the isolated sandbox
-  [step] run build
-    run-build              template buildCommand (pnpm run build)
-  [step] publish artifact
-    publish-artifact       deterministic manifest hash + output file listing
-  [step] validate artifact contract   [orchestration]
-    evaluateArtifactContract(output files)
-  [step] serve preview
-    serve-preview          runner.servePreview(); worker-app = runtime/data gate
-  [step] store artifact               [orchestration]
-    read output dir -> ArtifactStore.put(); mark preview-ready
+  [runner] inspect governed source
+    checkout pushed commit; git diff before..after
+  [step] evaluate and persist source policy
+  [runner] install governed dependencies
+  [runner] run governed build
+  [runner] inspect governed output
+  [step] validate artifact contract
+  [step] restore review snapshot; serve preview; store artifact bytes
   --- Workflow waits for approveBuild (human) ------------------------
   --- promotion phase (one Workflow step) ----------------------------
   build-promotion policy -> AppVersion
@@ -76,42 +69,30 @@ push (deploy branch)
          -> Deployment(active)
 ```
 
-`validate-template` (a runner stage inside checkout+install) and
-`validate-artifact-contract` (an orchestration Workflow step) are distinct: the
-former is still a no-op placeholder for validating the *source* tree, the latter
-checks the *built output*. A contract violation fails the build under its own
-`validate-artifact-contract` stage and is non-retryable; a passing check emits no
-progress event.
+Source-change policy and artifact-contract validation are distinct boundaries:
+the former evaluates changed source paths after checkout, while the latter checks
+the built output before archive custody and preview approval.
 
 Only `static-app` (Vinext) and `worker-app` (Hono API + D1 + SPA) templates exist
 today, and they deploy to **different** targets: `static-app` declares
 `wfp-assets` (assets only) and `worker-app` declares `wfp-worker` (module Worker
-+ bindings). The target is per-template data (`artifactContract.deployTarget` in
-`@gda/template-registry`), so promotion selects the deploy adapter from the app's
-template rather than from a single composed default.
+
+- bindings). The target is per-template data (`artifactContract.deployTarget` in
+  `@gda/template-registry`), so promotion selects the deploy adapter from the app's
+  template rather than from a single composed default.
 
 ## Source selection
 
-`builds/source-selection.ts` chooses what the runner builds:
-
-- **`template-baseline`** — used by Node tests, the smoke runner, and local dev
-  without an `ARTIFACTS` binding. Builds the platform template baseline baked
-  into the runner image. No overlay (the baseline is already all-platform with no
-  tenant edits).
-- **`artifacts-checkout`** — the real path. Clones the app's Artifacts repository
-  at the pushed commit, then applies the platform-owned overlay (below).
-
-The checkout selection carries the tenant-editable path roots (`editablePaths`)
-so the runner knows which files the overlay must preserve. The build phase
-populates this as the template's declared `editablePaths` plus the always-editable
-docs allowlist (`alwaysEditablePaths` from `@gda/policy`).
+The canonical path always checks out the app's Artifacts repository at the pushed
+commit. The checkout handoff carries tenant-editable path roots so the CI runner
+can preserve them while applying the platform-owned overlay. These roots combine
+the template's `editablePaths` with the always-editable documentation allowlist.
 
 ## Checkout and the platform-owned overlay
 
 A tenant repository is a long-lived **fork** of the golden template baseline, created lazily by `prepareSourceRepository` before the first deployment. Policy denies tenant pushes outside `editablePaths`, so the fork's platform-owned files (build config, shaping scripts, `wrangler.jsonc`, etc.) are frozen at fork time and never change via tenant pushes.
 
-The overlay (`platforms/build-runner/sandbox-build-runner.ts`,
-`platformOwnedTemplateOverlayCommand`) reconciles that at build time. After the
+The overlay command in `platforms/ci/source-commands.ts` reconciles that at build time. After the
 fork is cloned, it copies the **current** golden baseline (baked in the runner
 image) over the checkout, so every build runs "tenant's code + platform's current
 build machinery." This is how a platform fix (e.g. to `scripts/shape-dist.ts`)
@@ -156,7 +137,7 @@ template today).
 ## Build, manifest hash, and artifact contract
 
 - **`run-build`** executes the template's pinned `buildCommand` (`pnpm run
-  build`). Tenant/runner-supplied build settings cannot replace the template
+build`). Tenant/runner-supplied build settings cannot replace the template
   contract (policy denies a mismatched command or output directory).
 - **`publish-artifact`** computes a deterministic manifest hash over the sorted
   `dist/` tree — the content-addressed artifact identity.
@@ -167,8 +148,8 @@ template today).
 
   | Template     | `outputDirectory` | `requiredFiles`                                        | `forbiddenPaths` | `deployTarget` |
   | ------------ | ----------------- | ------------------------------------------------------ | ---------------- | -------------- |
-  | `static-app` | `dist/client`     | `index.html`                                             | (none)           | `wfp-assets`   |
-  | `worker-app` | `dist`            | `_worker.js`, `index.html`, `migrations/0001_init.sql`   | `client/`        | `wfp-worker`   |
+  | `static-app` | `dist/client`     | `index.html`                                           | (none)           | `wfp-assets`   |
+  | `worker-app` | `dist`            | `_worker.js`, `index.html`, `migrations/0001_init.sql` | `client/`        | `wfp-worker`   |
 
   A trailing `/` in `forbiddenPaths` matches a directory prefix — `client/` is how
   `worker-app` rejects a leftover unflattened Vite client subtree.
@@ -250,39 +231,35 @@ build failed and cleans up the sandbox.
 ## Stub vs live seams
 
 Account-mutating work is behind ports that resolve to a deterministic stub for
-Node tests / smoke / unconfigured local dev, and to the live Cloudflare adapter
+Node tests or unconfigured local dev, and to the live Cloudflare adapter
 only when live WFP config + `CONTROL_PLANE_API_TOKEN` are present.
 
 All paths below are relative to `apps/control-plane/src/`.
 
-| Seam                | Port / module                        | Stub (test/dev)       | Live                             |
-| ------------------- | ------------------------------------ | --------------------- | -------------------------------- |
-| Build execution     | `platforms/build-runner/`            | `stub-build-runner`   | `sandbox-build-runner` (Sandbox) |
-| Built-output store  | `platforms/artifact-store.ts`        | in-memory             | R2                               |
-| D1 provisioning     | `platforms/d1-provisioner.ts`        | deterministic fake id | D1 create REST                   |
-| AI provisioning     | `platforms/ai-gateway.ts`            | no-op stub            | Gatekeeper `initQuota` RPC       |
-| Migrations (deploy) | `platforms/apply-migrations.ts`      | no-op                 | D1 query REST (run-once)         |
-| Deploy              | `platforms/deploy/`                  | `stub-deployer`       | `wfp-deployer` (`wfp-assets`) / `wfp-worker-deployer` (`wfp-worker`) |
+| Seam                | Port / module                                          | Stub (test/dev)       | Live                                                                 |
+| ------------------- | ------------------------------------------------------ | --------------------- | -------------------------------------------------------------------- |
+| Build execution     | `builds/canonical-build-workflow.ts` + `platforms/ci/` | focused test doubles  | official CI runners + Sandbox                                        |
+| Built-output store  | `platforms/artifact-store.ts`                          | in-memory             | R2                                                                   |
+| D1 provisioning     | `platforms/d1-provisioner.ts`                          | deterministic fake id | D1 create REST                                                       |
+| AI provisioning     | `platforms/ai-gateway.ts`                              | no-op stub            | Gatekeeper `initQuota` RPC                                           |
+| Migrations (deploy) | `platforms/apply-migrations.ts`                        | no-op                 | D1 query REST (run-once)                                             |
+| Deploy              | `platforms/deploy/`                                    | `stub-deployer`       | `wfp-deployer` (`wfp-assets`) / `wfp-worker-deployer` (`wfp-worker`) |
 
-The worker-app preview runtime gate runs only in the Sandbox adapter; the stub
-runner returns deterministic success, so Node tests/smoke never invoke wrangler.
+The worker-app preview runtime gate runs in the retained review Sandbox adapter;
+Node tests use focused manager doubles and never invoke Wrangler.
 
 ## Code map
 
 Relative to `apps/control-plane/src/`:
 
 - `builds/canonical-build-workflow.ts` — per-stage Workflow `step.do` orchestration.
-- `builds/build-phase.ts` — step helpers (checkout+install, build, publish,
-  contract, serve-preview, store-artifact), thin `executeBuild` composition.
-- `builds/source-selection.ts` — baseline vs artifacts-checkout; carries
-  `editablePaths`.
-- `platforms/build-runner/build-runner.ts` — hybrid `BuildRunner` port
-  (`checkoutAndInstall` / `build` / `publishArtifact` / `servePreview` /
-  `readArtifactArchive` / `cleanup`, plus thin `run()` composition) and stage vocabulary.
-- `platforms/build-runner/sandbox-build-runner.ts` — Sandbox adapter: checkout,
-  overlay, build, preview (incl. worker-app `wrangler dev` gate).
-- `platforms/build-runner/preview-server.ts` — preview shape detection and the
-  worker-app preview wrangler config.
+- `builds/build-phase.ts` — durable setup, source policy, artifact contract, and
+  archive-custody helpers around CI runners.
+- `platforms/ci/ci-runner-manager.ts` — platform-owned CI command construction.
+- `platforms/ci/source-commands.ts` — checkout and platform overlay commands.
+- `platforms/ci/review-sandbox-manager.ts` — retained preview sandbox boundary.
+- `platforms/ci/preview-server.ts` — preview shape detection and worker-app
+  preview configuration.
 - `builds/promotion-phase.ts` — policy, AppVersion, provision/migrate, deploy.
 - `platforms/app-capabilities.ts` — capability registry (provision, binding,
   follow-up) consumed by promotion.

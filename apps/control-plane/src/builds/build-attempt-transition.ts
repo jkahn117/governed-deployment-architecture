@@ -1,4 +1,5 @@
 import type { BuildAttempt, BuildProgressEvent, BuildSession } from "@gda/contracts";
+
 import type { BuildSessionObjectStub } from "../compose.js";
 import type { ControlPlaneRepository } from "../platforms/repository/repository.js";
 
@@ -30,10 +31,7 @@ export async function persistBuildAttemptTransition(input: {
   createEvent: (identity: { id: string; sequence: number }) => BuildProgressEvent;
 }): Promise<BuildProgressEvent> {
   const existingEvents = await input.repository.listBuildProgressEvents(input.buildAttempt.id);
-  const eventId = createBuildAttemptTransitionEventId(
-    input.buildAttempt.id,
-    input.transition,
-  );
+  const eventId = createBuildAttemptTransitionEventId(input.buildAttempt.id, input.transition);
   const existingEvent = existingEvents.find((event) => event.id === eventId);
   const nextSequence = existingEvents.reduce(
     (highestSequence, event) => Math.max(highestSequence, event.sequence + 1),

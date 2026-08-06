@@ -4,6 +4,16 @@
   "main": "./worker/index.ts",
   "compatibility_date": "2026-06-09",
   "compatibility_flags": ["nodejs_compat"],
+  // Enables Workers Observability (logs) and Workers Tracing so the canonical
+  // wide-event log lines emitted by worker/index.ts are queryable and each
+  // request is traceable in the dashboard. Traces are a separate opt-in from
+  // `observability.enabled` (which only enables logs).
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true,
+    },
+  },
   // Copy this file to ignored wrangler.jsonc and add account-specific routes there.
   "vars": {
     // Public origin of the app router, used to render the fixed path-based app

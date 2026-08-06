@@ -1,19 +1,13 @@
 "use client";
 
-import { useState, useTransition } from "react";
 import type { PolicyDecision } from "@gda/contracts";
 import { ShieldCheck } from "lucide-react";
+import { useState, useTransition } from "react";
 
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import { LocalTime } from "@/components/local-time";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { LocalTime } from "@/components/local-time";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { listAppPolicyDecisionsAction } from "@/lib/actions";
 
 /**
@@ -63,12 +57,7 @@ export function PolicyTab({
               Last 20 governance decisions recorded for this app, newest first.
             </CardDescription>
           </div>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={refresh}
-            disabled={pending}
-          >
+          <Button variant="outline" size="sm" onClick={refresh} disabled={pending}>
             {pending ? "Refreshing…" : "Refresh"}
           </Button>
         </div>
@@ -114,14 +103,14 @@ function PolicyDecisionRow({ decision }: { decision: PolicyDecision }) {
 
   return (
     <tr className="border-t align-top">
-      <td className="px-3 py-2 whitespace-nowrap text-muted-foreground">
+      <td className="text-muted-foreground px-3 py-2 whitespace-nowrap">
         <LocalTime value={decision.createdAt} />
       </td>
       <td className="px-3 py-2 font-mono">{decision.operation}</td>
       <td className="px-3 py-2">
         <DecisionBadge decision={decision.decision} />
       </td>
-      <td className="px-3 py-2 font-mono text-muted-foreground">
+      <td className="text-muted-foreground px-3 py-2 font-mono">
         {/* Actor id is the only stable identifier available in the prototype. */}
         {decision.actorId}
       </td>
@@ -158,7 +147,10 @@ function DecisionBadge({ decision }: { decision: "allow" | "deny" }) {
   }
 
   return (
-    <Badge variant="destructive" className="bg-red-500/10 text-red-700 hover:bg-red-500/20 dark:text-red-400">
+    <Badge
+      variant="destructive"
+      className="bg-red-500/10 text-red-700 hover:bg-red-500/20 dark:text-red-400"
+    >
       Deny
     </Badge>
   );

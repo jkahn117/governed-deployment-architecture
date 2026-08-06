@@ -22,18 +22,69 @@ describe("tenant AI usage metrics", () => {
       return Response.json({
         data: [
           waeRow({ appId: "app-1", metricName: "aiRequests", model: "@cf/test/model-a", value: 3 }),
-          waeRow({ appId: "app-1", metricName: "aiRequestsDenied", model: "@cf/test/model-a", value: 1 }),
-          waeRow({ appId: "app-1", metricName: "aiRequestLatency", model: "@cf/test/model-a", value: 150, samples: 3 }),
-          waeRow({ appId: "app-1", metricName: "aiInputTokens", model: "@cf/test/model-a", value: 30 }),
-          waeRow({ appId: "app-1", metricName: "aiOutputTokens", model: "@cf/test/model-a", value: 15 }),
-          waeRow({ appId: "app-1", metricName: "aiTotalTokens", model: "@cf/test/model-a", value: 45 }),
+          waeRow({
+            appId: "app-1",
+            metricName: "aiRequestsDenied",
+            model: "@cf/test/model-a",
+            value: 1,
+          }),
+          waeRow({
+            appId: "app-1",
+            metricName: "aiRequestLatency",
+            model: "@cf/test/model-a",
+            value: 150,
+            samples: 3,
+          }),
+          waeRow({
+            appId: "app-1",
+            metricName: "aiInputTokens",
+            model: "@cf/test/model-a",
+            value: 30,
+          }),
+          waeRow({
+            appId: "app-1",
+            metricName: "aiOutputTokens",
+            model: "@cf/test/model-a",
+            value: 15,
+          }),
+          waeRow({
+            appId: "app-1",
+            metricName: "aiTotalTokens",
+            model: "@cf/test/model-a",
+            value: 45,
+          }),
           waeRow({ appId: "app-2", metricName: "aiRequests", model: "@cf/test/model-b", value: 2 }),
           waeRow({ appId: "app-2", metricName: "aiErrors", model: "@cf/test/model-b", value: 1 }),
-          waeRow({ appId: "app-2", metricName: "aiInputTokens", model: "@cf/test/model-b", value: 18 }),
-          waeRow({ appId: "app-2", metricName: "aiOutputTokens", model: "@cf/test/model-b", value: 12 }),
-          waeRow({ appId: "app-2", metricName: "aiTotalTokens", model: "@cf/test/model-b", value: 30 }),
-          waeRow({ appId: "app-3", metricName: "aiRequests", model: "@cf/test/model-c", value: 99 }),
-          waeRow({ appId: "app-3", metricName: "aiTotalTokens", model: "@cf/test/model-c", value: 990 }),
+          waeRow({
+            appId: "app-2",
+            metricName: "aiInputTokens",
+            model: "@cf/test/model-b",
+            value: 18,
+          }),
+          waeRow({
+            appId: "app-2",
+            metricName: "aiOutputTokens",
+            model: "@cf/test/model-b",
+            value: 12,
+          }),
+          waeRow({
+            appId: "app-2",
+            metricName: "aiTotalTokens",
+            model: "@cf/test/model-b",
+            value: 30,
+          }),
+          waeRow({
+            appId: "app-3",
+            metricName: "aiRequests",
+            model: "@cf/test/model-c",
+            value: 99,
+          }),
+          waeRow({
+            appId: "app-3",
+            metricName: "aiTotalTokens",
+            model: "@cf/test/model-c",
+            value: 990,
+          }),
         ],
       });
     });
@@ -86,8 +137,20 @@ describe("tenant AI usage metrics", () => {
         },
       ],
       models: [
-        { model: "@cf/test/model-a", requests: 3, inputTokens: 30, outputTokens: 15, totalTokens: 45 },
-        { model: "@cf/test/model-b", requests: 2, inputTokens: 18, outputTokens: 12, totalTokens: 30 },
+        {
+          model: "@cf/test/model-a",
+          requests: 3,
+          inputTokens: 30,
+          outputTokens: 15,
+          totalTokens: 45,
+        },
+        {
+          model: "@cf/test/model-b",
+          requests: 2,
+          inputTokens: 18,
+          outputTokens: 12,
+          totalTokens: 30,
+        },
       ],
     });
   });
@@ -109,7 +172,14 @@ describe("tenant AI usage metrics", () => {
     expect(result.status).toBe(200);
     expect(result.body).toMatchObject({
       windowLabel: "Last 24h",
-      summary: { requests: 0, denied: 0, errors: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+      summary: {
+        requests: 0,
+        denied: 0,
+        errors: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        totalTokens: 0,
+      },
       apps: [
         {
           appId: "app-1",

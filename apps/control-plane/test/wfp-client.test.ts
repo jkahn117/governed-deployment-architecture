@@ -38,9 +38,7 @@ describe("CloudflareWfpClient", () => {
     const client = createCloudflareWfpClient({
       accountId: "account-123",
       apiToken: "api-token",
-      fetcher: createJsonFetch(requests, [
-        { success: true, result: { jwt: "completion-token" } },
-      ]),
+      fetcher: createJsonFetch(requests, [{ success: true, result: { jwt: "completion-token" } }]),
     });
 
     const result = await client.uploadAssetBucket({
@@ -110,7 +108,10 @@ describe("CloudflareWfpClient", () => {
       metadata: {
         main_module: "_worker.js",
         compatibility_date: "2026-06-15",
-        assets: { jwt: "completion-token", config: { not_found_handling: "single-page-application" } },
+        assets: {
+          jwt: "completion-token",
+          config: { not_found_handling: "single-page-application" },
+        },
         bindings: [
           { type: "assets", name: "ASSETS" },
           { type: "d1", name: "DB", id: "db-uuid-123" },
@@ -170,10 +171,12 @@ describe("CloudflareWfpClient", () => {
       fetcher: createJsonFetch([], [{ success: false }], { status: 404 }),
     });
 
-    await expect(client.deleteUserScript({
-      namespace: "gda-production",
-      scriptName: "quiet-panda-1234abcd",
-    })).resolves.toBeUndefined();
+    await expect(
+      client.deleteUserScript({
+        namespace: "gda-production",
+        scriptName: "quiet-panda-1234abcd",
+      }),
+    ).resolves.toBeUndefined();
   });
 
   it("preserves Cloudflare API failure details", async () => {

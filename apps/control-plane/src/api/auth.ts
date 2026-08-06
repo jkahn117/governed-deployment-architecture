@@ -1,10 +1,11 @@
-import type { Hono, MiddlewareHandler } from "hono";
 import type { WideEventVariables } from "@workers-powertools/hono/logger";
-import { type CallerContext, resolveCallerContext } from "../identity.js";
-import { errorBody } from "./json.js";
-import type { ControlPlaneRepository } from "../platforms/repository/repository.js";
-import type { OperationDiagnostics } from "../diagnostics.js";
+import type { Hono, MiddlewareHandler } from "hono";
+
 import { compose, type Services } from "../compose.js";
+import type { OperationDiagnostics } from "../diagnostics.js";
+import { type CallerContext, resolveCallerContext } from "../identity.js";
+import type { ControlPlaneRepository } from "../platforms/repository/repository.js";
+import { errorBody } from "./json.js";
 
 /**
  * Authentication wiring for the control-plane HTTP API.
@@ -73,9 +74,9 @@ export function getCaller(context: { get(key: "caller"): CallerContext }): Calle
 }
 
 // Reads observability-only metadata attached at the HTTP boundary.
-export function getDiagnostics(
-  context: { get(key: "diagnostics"): OperationDiagnostics },
-): OperationDiagnostics {
+export function getDiagnostics(context: {
+  get(key: "diagnostics"): OperationDiagnostics;
+}): OperationDiagnostics {
   return context.get("diagnostics");
 }
 
@@ -83,7 +84,7 @@ export function getDiagnostics(
 // request and attaches them to the context. The optional resolver overrides
 // services.repository for test injection (tests that supply a custom in-memory
 // repository). After this middleware, handlers read services via getServices
-// instead of reaching into env or bindings.ts.
+// instead of reaching into env directly.
 export function createRepositoryMiddleware(
   resolveRepository?: ControlPlaneRepositoryResolver,
 ): MiddlewareHandler<{ Variables: ControlPlaneVariables }> {
@@ -95,9 +96,8 @@ export function createRepositoryMiddleware(
 
     // Test injection: override the repository with the custom resolver's
     // result so tests can supply their own in-memory store.
-    const repository = resolveRepository !== undefined
-      ? resolveRepository(context.env)
-      : services.repository;
+    const repository =
+      resolveRepository !== undefined ? resolveRepository(context.env) : services.repository;
 
     context.set("services", services);
     context.set("repository", repository);
@@ -106,15 +106,13 @@ export function createRepositoryMiddleware(
 }
 
 // Reads the composed Services that the repository middleware attached for this request.
-export function getServices(
-  context: { get(key: "services"): Services },
-): Services {
+export function getServices(context: { get(key: "services"): Services }): Services {
   return context.get("services");
 }
 
 // Reads the repository that the repository middleware attached for this request.
-export function getRepository(
-  context: { get(key: "repository"): ControlPlaneRepository },
-): ControlPlaneRepository {
+export function getRepository(context: {
+  get(key: "repository"): ControlPlaneRepository;
+}): ControlPlaneRepository {
   return context.get("repository");
 }

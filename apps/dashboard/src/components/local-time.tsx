@@ -14,13 +14,7 @@ import { formatTimestamp } from "@/lib/utils";
 // identically — then format to the viewer's local zone in an effect after mount.
 // This guarantees every timestamp ends up in the viewer's zone, and also refreshes
 // when `value` changes (e.g. a newer build/deploy record arrives).
-export function LocalTime({
-  value,
-  className,
-}: {
-  value: string | undefined;
-  className?: string;
-}) {
+export function LocalTime({ value, className }: { value: string | undefined; className?: string }) {
   // Undefined until mounted, so server and first client render match exactly.
   const [formatted, setFormatted] = useState<string | undefined>(undefined);
 

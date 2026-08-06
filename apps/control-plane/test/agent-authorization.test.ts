@@ -1,5 +1,6 @@
 import { type BuildAttempt } from "@gda/contracts";
 import { describe, expect, it } from "vitest";
+
 import { authorizeBuildSessionAgentRequest } from "../src/builds/authorize-build-session-agent.js";
 import { createInMemoryControlPlaneRepository } from "../src/platforms/repository/repository.js";
 
@@ -52,9 +53,7 @@ describe("build-session Agent authorization", () => {
 
     expect(crossTenantResponse?.status).toBe(404);
     expect(unknownResponse?.status).toBe(404);
-    await expect(crossTenantResponse?.json()).resolves.toEqual(
-      await unknownResponse?.json(),
-    );
+    await expect(crossTenantResponse?.json()).resolves.toEqual(await unknownResponse?.json());
   });
 
   it("rejects Agent routes outside the build-session boundary", async () => {
@@ -74,10 +73,9 @@ describe("build-session Agent authorization", () => {
 });
 
 function createAgentRequest(buildAttemptId: string, tenantId: string): Request {
-  return new Request(
-    `https://control-plane.example.com/agents/build-sessions/${buildAttemptId}`,
-    { headers: createDevIdentityHeaders(tenantId) },
-  );
+  return new Request(`https://control-plane.example.com/agents/build-sessions/${buildAttemptId}`, {
+    headers: createDevIdentityHeaders(tenantId),
+  });
 }
 
 function createAgentRoute(buildAttemptId: string): { className: string; name: string } {

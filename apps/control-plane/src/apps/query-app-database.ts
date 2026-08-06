@@ -1,11 +1,25 @@
-import { type App, type CapabilityGrant, type CapabilityKind, type QueryAppDatabaseRequest, queryAppDatabaseResponseSchema } from "@gda/contracts";
+import {
+  type App,
+  type CapabilityGrant,
+  type CapabilityKind,
+  type QueryAppDatabaseRequest,
+  queryAppDatabaseResponseSchema,
+} from "@gda/contracts";
 import { evaluateQueryAppDatabasePolicy } from "@gda/policy";
+
+import {
+  badRequest,
+  conflict,
+  type JsonResult,
+  forbidden,
+  notFound,
+  serviceUnavailable,
+} from "../api/json.js";
 import type { Services } from "../compose.js";
-import { runD1Query } from "../platforms/d1-rest.js";
-import { badRequest, conflict, type JsonResult, forbidden, notFound, serviceUnavailable } from "../api/json.js";
 import type { CallerContext } from "../identity.js";
-import type { ControlPlaneRepository } from "../platforms/repository/repository.js";
 import { createId } from "../lib.js";
+import { runD1Query } from "../platforms/d1-rest.js";
+import type { ControlPlaneRepository } from "../platforms/repository/repository.js";
 
 /**
  * Governed SQL access to a worker-app's platform-provisioned D1 database.
@@ -27,10 +41,7 @@ import { createId } from "../lib.js";
 // today, more later) is tracked as a `CapabilityGrant` in a flat array rather
 // than a dedicated per-capability field. Inlined here because this is the only
 // HTTP-operation caller; the promotion path does its own inline lookup.
-function findCapabilityGrant(
-  app: App,
-  capability: CapabilityKind,
-): CapabilityGrant | undefined {
+function findCapabilityGrant(app: App, capability: CapabilityKind): CapabilityGrant | undefined {
   return app.capabilityGrants.find((grant) => grant.capability === capability);
 }
 
@@ -161,7 +172,5 @@ function findUnsafeConsoleSqlReason(sql: string): string | undefined {
 }
 
 function stripSqlComments(sql: string): string {
-  return sql
-    .replaceAll(/--.*$/gm, "")
-    .replaceAll(/\/\*[\s\S]*?\*\//g, "");
+  return sql.replaceAll(/--.*$/gm, "").replaceAll(/\/\*[\s\S]*?\*\//g, "");
 }

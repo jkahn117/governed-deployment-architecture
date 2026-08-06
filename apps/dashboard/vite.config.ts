@@ -1,7 +1,7 @@
 import { cloudflare } from "@cloudflare/vite-plugin";
 import tailwindcss from "@tailwindcss/vite";
-import { defineConfig } from "vite";
 import vinext from "vinext";
+import { defineConfig } from "vite";
 
 // Vite config for the vinext App Router on Cloudflare Workers.
 // - vinext() auto-registers @vitejs/plugin-rsc when an app/ dir is present, so we

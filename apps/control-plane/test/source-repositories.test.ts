@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
 import type { App } from "@gda/contracts";
 import { workerAppStarterTemplateId } from "@gda/template-registry";
+import { describe, expect, it } from "vitest";
+
 import {
   goldenTemplateRepositoryName,
   prepareSourceRepositoryForApp,
@@ -37,8 +38,7 @@ function makeFakeArtifacts() {
   const forkCalls: Array<{ name: string; options: Record<string, unknown> | undefined }> = [];
   let createCalled = false;
   const existingRepositoryName = "tenant-tenant-1-app-app-test";
-  const existingRepositoryRemote =
-    `https://acct.artifacts.cloudflare.net/git/gda/${existingRepositoryName}.git`;
+  const existingRepositoryRemote = `https://acct.artifacts.cloudflare.net/git/gda/${existingRepositoryName}.git`;
 
   const goldenHandle = createCallableRepoHandle({
     name: goldenTemplateRepositoryName(workerAppStarterTemplateId),
@@ -146,7 +146,10 @@ describe("prepareSourceRepositoryForApp (Artifacts fork path)", () => {
     const appRecord = makeApp();
     const { env, forkCalls, wasCreateCalled } = makeFakeArtifacts();
 
-    const prepared = await prepareSourceRepositoryForApp({ appRecord, artifactsManager: resolveArtifactsManager(env.ARTIFACTS) });
+    const prepared = await prepareSourceRepositoryForApp({
+      appRecord,
+      artifactsManager: resolveArtifactsManager(env.ARTIFACTS),
+    });
 
     // Forked from the golden repo, not created empty.
     expect(wasCreateCalled()).toBe(false);
@@ -167,12 +170,16 @@ describe("prepareSourceRepositoryForApp (Artifacts fork path)", () => {
         artifactsNamespace: "gda",
         repositoryName: "tenant-tenant-1-app-app-test",
         deployBranch: "main",
-        gitRemoteUrl: "https://acct.artifacts.cloudflare.net/git/gda/tenant-tenant-1-app-app-test.git",
+        gitRemoteUrl:
+          "https://acct.artifacts.cloudflare.net/git/gda/tenant-tenant-1-app-app-test.git",
       },
     });
     const { env, existingRepositoryRemote, forkCalls } = makeFakeArtifacts();
 
-    const prepared = await prepareSourceRepositoryForApp({ appRecord, artifactsManager: resolveArtifactsManager(env.ARTIFACTS) });
+    const prepared = await prepareSourceRepositoryForApp({
+      appRecord,
+      artifactsManager: resolveArtifactsManager(env.ARTIFACTS),
+    });
 
     // Re-preparing an existing repo only mints a fresh token; no new fork.
     expect(forkCalls).toHaveLength(0);
@@ -208,8 +215,11 @@ describe("prepareSourceRepositoryForApp (Artifacts fork path)", () => {
       get: async () => ({ name: "template-static-app-starter" }),
     };
 
-    await expect(prepareSourceRepositoryForApp({ appRecord, artifactsManager: resolveArtifactsManager(artifactsBinding) })).rejects.toThrow(
-      "sourceRepository.fork is not a function",
-    );
+    await expect(
+      prepareSourceRepositoryForApp({
+        appRecord,
+        artifactsManager: resolveArtifactsManager(artifactsBinding),
+      }),
+    ).rejects.toThrow("sourceRepository.fork is not a function");
   });
 });

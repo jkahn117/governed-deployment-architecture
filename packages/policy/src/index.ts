@@ -16,7 +16,7 @@ import {
  * The future control plane owns state loading, persistence, credentials, and side
  * effects. This package only evaluates supplied facts and returns auditable
  * allow/deny decisions, keeping the policy boundary easy to test and import from
- * HTTP handlers, MCP tools, queue consumers, and Workflow steps.
+ * HTTP handlers, MCP tools, event intake, and Workflow steps.
  */
 
 // The prototype intentionally supports one production target. Two template
@@ -155,9 +155,7 @@ export type ArchiveAppPolicyInput = {
 };
 
 // Evaluates whether a tenant may create an app from the selected template version.
-export function evaluateCreateAppPolicy(
-  input: CreateAppPolicyInput,
-): PolicyDecision {
+export function evaluateCreateAppPolicy(input: CreateAppPolicyInput): PolicyDecision {
   const reasons = [
     ...evaluateTemplateSelection({
       requestedTemplateId: input.requestedTemplateId,
@@ -195,9 +193,7 @@ export function evaluateArchiveAppPolicy(input: ArchiveAppPolicyInput): PolicyDe
 }
 
 // Evaluates whether an Artifacts push should become a canonical build attempt.
-export function evaluateSourceChangePolicy(
-  input: SourceChangePolicyInput,
-): PolicyDecision {
+export function evaluateSourceChangePolicy(input: SourceChangePolicyInput): PolicyDecision {
   const reasons = [
     ...evaluateOwnedApp(input.context, input.app),
     ...evaluateActiveApp(input.app),
@@ -216,9 +212,7 @@ export function evaluateSourceChangePolicy(
 }
 
 // Evaluates whether a successful canonical build may be promoted to production.
-export function evaluateBuildPromotionPolicy(
-  input: BuildPromotionPolicyInput,
-): PolicyDecision {
+export function evaluateBuildPromotionPolicy(input: BuildPromotionPolicyInput): PolicyDecision {
   const reasons = [
     ...evaluateOwnedApp(input.context, input.app),
     ...evaluateActiveApp(input.app),
@@ -262,9 +256,7 @@ export function evaluateBuildPromotionPolicy(
 // Evaluates whether the caller may query the app's platform-owned database.
 // Prototype SQL policy is intentionally app-level only: arbitrary statements are
 // allowed after tenant ownership and database existence pass (ADR-0003).
-export function evaluateQueryAppDatabasePolicy(
-  input: QueryAppDatabasePolicyInput,
-): PolicyDecision {
+export function evaluateQueryAppDatabasePolicy(input: QueryAppDatabasePolicyInput): PolicyDecision {
   const reasons = [
     ...evaluateOwnedApp(input.context, input.app),
     ...evaluateProvisionedDatabase(input.app),
@@ -362,10 +354,7 @@ function evaluateAppTemplate(
 // for any supported template kind. Tenants may pick a template but never its
 // build command, output directory, or serving target; a template (or future
 // registry edit) that drifts from the platform contract is denied here.
-function evaluateTemplateContract(
-  template: Template,
-  templateVersion: TemplateVersion,
-): string[] {
+function evaluateTemplateContract(template: Template, templateVersion: TemplateVersion): string[] {
   const reasons: string[] = [];
 
   const expectedShape = artifactShapeByTemplateKind[template.kind];
@@ -408,10 +397,7 @@ function evaluateDeployBranch(app: App, pushedRef: string): string[] {
 }
 
 // Enforces the tenant-editable surface defined by the template registry.
-function evaluateEditablePaths(
-  templateVersion: TemplateVersion,
-  changedPaths: string[],
-): string[] {
+function evaluateEditablePaths(templateVersion: TemplateVersion, changedPaths: string[]): string[] {
   // Template-declared editable surface plus the shared documentation allowlist.
   const editablePaths = [
     ...templateVersion.editablePaths.map((editablePath) => normalizePath(editablePath.path)),
@@ -522,11 +508,7 @@ function denyWhenAtOrAboveQuota(
 }
 
 // Measured resource quotas deny only after the observed usage exceeds the limit.
-function denyWhenAboveQuota(
-  usage: number | undefined,
-  limit: number,
-  reason: string,
-): string[] {
+function denyWhenAboveQuota(usage: number | undefined, limit: number, reason: string): string[] {
   return usage !== undefined && usage > limit ? [reason] : [];
 }
 

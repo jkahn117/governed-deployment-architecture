@@ -2,8 +2,8 @@
   "name": "@gda/build-lifecycle",
   "version": "0.1.0",
   "private": true,
-  "type": "module",
   "description": "Pure canonical-build lifecycle model: record/event factories and stage state machine.",
+  "type": "module",
   "types": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts"

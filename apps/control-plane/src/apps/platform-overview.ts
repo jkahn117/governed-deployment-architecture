@@ -6,6 +6,7 @@ import {
   type PlatformUserSummary,
   getPlatformOverviewResponseSchema,
 } from "@gda/contracts";
+
 import { type JsonResult, serviceUnavailable } from "../api/json.js";
 import type { CallerContext } from "../identity.js";
 import type { ControlPlaneRepository } from "../platforms/repository/repository.js";
@@ -36,9 +37,7 @@ export async function getPlatformOverview(input: {
   // using the endpoint for production cross-tenant reads.
   void input.caller;
 
-  const createdAtOrAfter = new Date(
-    Date.now() - HORIZON_MS[input.request.horizon],
-  ).toISOString();
+  const createdAtOrAfter = new Date(Date.now() - HORIZON_MS[input.request.horizon]).toISOString();
   let apps: App[];
   let builds: BuildAttempt[];
 
@@ -93,10 +92,7 @@ function summarizeBuilds(builds: BuildAttempt[]): PlatformBuildSummary {
   return summary;
 }
 
-function summarizeUsers(input: {
-  apps: App[];
-  builds: BuildAttempt[];
-}): PlatformUserSummary[] {
+function summarizeUsers(input: { apps: App[]; builds: BuildAttempt[] }): PlatformUserSummary[] {
   const usersByTenant = new Map<string, PlatformUserSummary>();
 
   for (const app of input.apps) {
@@ -160,9 +156,7 @@ function maxTimestamp(...timestamps: Array<string | undefined>): string | undefi
   }, undefined);
 }
 
-function readBuildDuration(
-  buildAttempt: BuildAttempt,
-): { durationMs?: number } {
+function readBuildDuration(buildAttempt: BuildAttempt): { durationMs?: number } {
   if (buildAttempt.startedAt === undefined || buildAttempt.finishedAt === undefined) {
     return {};
   }

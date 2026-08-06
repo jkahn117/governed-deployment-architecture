@@ -1,12 +1,15 @@
 import type { App } from "@gda/contracts";
 import { describe, expect, it, vi } from "vitest";
+
+import { cancelNonterminalBuilds } from "../src/apps/archive/archive-cleanup-runtime.js";
 import {
   archiveCleanupStageNames,
   runArchiveCleanupStages,
 } from "../src/apps/archive/archive-cleanup.js";
-import { cancelNonterminalBuilds } from "../src/apps/archive/archive-cleanup-runtime.js";
-import { createInMemoryControlPlaneRepository } from "../src/platforms/repository/repository.js";
+import { createRecordingWorkflowManager } from "../src/builds/workflow-manager.js";
 import { compose, type Services } from "../src/compose.js";
+import { createInMemoryControlPlaneRepository } from "../src/platforms/repository/repository.js";
+import { createRecordingReviewSandboxManager } from "./support/review-sandbox-manager.js";
 
 describe("archive cleanup", () => {
   it("runs stages sequentially and checkpoints completion", async () => {
@@ -20,7 +23,9 @@ describe("archive cleanup", () => {
       workflowInstanceId: "archive-app-app-1",
       stages: archiveCleanupStageNames.map((name) => ({
         name,
-        run: async () => { calls.push(name); },
+        run: async () => {
+          calls.push(name);
+        },
       })),
       runStep: async (_name, action) => action(),
       now: () => "2026-07-29T01:00:00.000Z",
@@ -40,18 +45,25 @@ describe("archive cleanup", () => {
     await repository.saveApp(createArchivedApp());
     const laterStage = vi.fn();
 
-    await expect(runArchiveCleanupStages({
-      repository,
-      appId: "app-1",
-      workflowInstanceId: "archive-app-app-1",
-      stages: [
-        { name: "purge-route-cache", run: async () => undefined },
-        { name: "cancel-builds", run: async () => { throw new Error("terminate failed"); } },
-        { name: "delete-push-subscription", run: laterStage },
-      ],
-      runStep: async (_name, action) => action(),
-      now: () => "2026-07-29T01:00:00.000Z",
-    })).rejects.toThrow("terminate failed");
+    await expect(
+      runArchiveCleanupStages({
+        repository,
+        appId: "app-1",
+        workflowInstanceId: "archive-app-app-1",
+        stages: [
+          { name: "purge-route-cache", run: async () => undefined },
+          {
+            name: "cancel-builds",
+            run: async () => {
+              throw new Error("terminate failed");
+            },
+          },
+          { name: "delete-user-script", run: laterStage },
+        ],
+        runStep: async (_name, action) => action(),
+        now: () => "2026-07-29T01:00:00.000Z",
+      }),
+    ).rejects.toThrow("terminate failed");
 
     expect(laterStage).not.toHaveBeenCalled();
     await expect(repository.getApp("app-1")).resolves.toMatchObject({
@@ -88,22 +100,16 @@ describe("archive cleanup", () => {
       status: "open",
       expiresAt: "2026-07-30T00:00:00.000Z",
     });
-    const terminate = vi.fn(async () => undefined);
+    const workflowManager = createRecordingWorkflowManager({
+      statusById: { "build-workflow-1": "running" },
+    });
 
-    // Build a minimal Services with the stubs from compose({}) and override the
-    // fields this test exercises (repository + canonical build workflow).
+    // Build minimal Services and override the fields this test exercises.
     const baseServices = (await compose({}))!;
     const services: Services = {
       ...baseServices,
       repository,
-      canonicalBuildWorkflow: {
-        create: vi.fn(async () => ({ id: "test-instance" })),
-        get: vi.fn(async () => ({
-          sendEvent: vi.fn(async () => {}),
-          status: async () => ({ status: "running" }),
-          terminate,
-        })),
-      },
+      workflowManager,
     };
 
     await cancelNonterminalBuilds({
@@ -111,7 +117,7 @@ describe("archive cleanup", () => {
       appId: "app-1",
     });
 
-    expect(terminate).toHaveBeenCalledOnce();
+    expect(workflowManager.terminated).toEqual(["build-workflow-1"]);
     await expect(repository.getBuildAttempt("build-1")).resolves.toMatchObject({
       status: "canceled",
       failureMessage: "app was archived",
@@ -122,6 +128,69 @@ describe("archive cleanup", () => {
     await expect(repository.listBuildProgressEvents("build-1")).resolves.toEqual([
       expect.objectContaining({ stage: "canceled", message: expect.stringContaining("archived") }),
     ]);
+  });
+
+  it("terminates via workflowManager and destroys review sandbox while retaining BuildAttempt", async () => {
+    const repository = createInMemoryControlPlaneRepository();
+    const sandboxName = "app-1-1111111";
+    await repository.saveBuildAttempt({
+      id: "build-active",
+      appId: "app-1",
+      tenantId: "tenant-1",
+      sourceIdentity: {
+        artifactsNamespace: "gda",
+        repositoryName: "app-1-repo",
+        ref: "refs/heads/main",
+        commitSha: "1111111111111111111111111111111111111111",
+        deployBranch: "main",
+      },
+      status: "running",
+      workflowInstanceId: "build-workflow-active",
+      previewSandboxName: sandboxName,
+      buildSessionId: "session-active",
+      createdAt: "2026-07-29T00:00:00.000Z",
+    });
+    await repository.saveBuildSession({
+      id: "session-active",
+      buildAttemptId: "build-active",
+      status: "open",
+      expiresAt: "2026-07-30T00:00:00.000Z",
+    });
+
+    const reviewSandboxManager = createRecordingReviewSandboxManager();
+    const workflowManager = createRecordingWorkflowManager({
+      statusById: { "build-workflow-active": "waiting" },
+    });
+    const baseServices = (await compose({}))!;
+    const services: Services = {
+      ...baseServices,
+      repository,
+      workflowManager,
+      reviewSandboxManager,
+    };
+
+    await cancelNonterminalBuilds({
+      services,
+      appId: "app-1",
+    });
+
+    expect(workflowManager.terminated).toEqual(["build-workflow-active"]);
+    expect(reviewSandboxManager.destroyed).toEqual([
+      { buildAttemptId: "build-active", sandboxName },
+    ]);
+
+    // Durable BuildAttempt retained after cancel — never deleted.
+    const retained = await repository.getBuildAttempt("build-active");
+    expect(retained).toBeDefined();
+    expect(retained).toMatchObject({
+      status: "canceled",
+      failureMessage: "app was archived",
+      previewSandboxName: sandboxName,
+      workflowInstanceId: "build-workflow-active",
+    });
+    await expect(repository.getBuildSession("session-active")).resolves.toMatchObject({
+      status: "closed",
+    });
   });
 });
 

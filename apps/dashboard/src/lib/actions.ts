@@ -26,10 +26,7 @@ import {
   queryAppDatabase,
   type ControlPlaneResult,
 } from "@/lib/control-plane-client";
-import {
-  type MetricsHorizon,
-  type MetricsOverviewResult,
-} from "@/lib/metrics-types";
+import { type MetricsHorizon, type MetricsOverviewResult } from "@/lib/metrics-types";
 
 // Server action for initial archive requests and failed-cleanup retries. The
 // control plane resolves identity, enforces policy, and owns lifecycle mutation.
@@ -99,7 +96,7 @@ export async function diffAppSourceAction(
 
 // Server action backing the metrics horizon selector. The dashboard keeps the
 // WAE credentials server-side, so the client only sees the already-scoped result.
-// Callers must supply the app slugs the current tenant owns (the page resolves
+// Callers must supply the app identifiers the current tenant owns (the page resolves
 // those from the control plane and passes them down) and a valid horizon value.
 export async function getMetricsOverviewAction(
   appSlugs: string[],

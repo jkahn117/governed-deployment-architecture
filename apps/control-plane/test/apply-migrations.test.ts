@@ -1,11 +1,11 @@
 import type { ArtifactIdentity } from "@gda/contracts";
 import { describe, expect, it } from "vitest";
 
-import type { ArtifactStore } from "../src/platforms/artifact-store.js";
 import {
   createCloudflareD1MigrationApplier,
   extractMigrationsFromArtifact,
 } from "../src/platforms/apply-migrations.js";
+import type { ArtifactStore } from "../src/platforms/artifact-store.js";
 import type { WfpAssetFile } from "../src/platforms/deploy/wfp-deployer.js";
 
 const artifactIdentity: ArtifactIdentity = {
@@ -124,7 +124,12 @@ describe("createCloudflareD1MigrationApplier", () => {
     const applier = createCloudflareD1MigrationApplier({
       accountId: "account-123",
       apiToken: "token-123",
-      artifactStore: { async put() {}, async get() { return undefined; } },
+      artifactStore: {
+        async put() {},
+        async get() {
+          return undefined;
+        },
+      },
     });
 
     await expect(

@@ -1,22 +1,12 @@
 "use client";
 
-import { useEffect, useMemo, useState, useTransition } from "react";
-import type {
-  AppVersionListItem,
-  DiffAppSourceResponse,
-  SourceDiffFile,
-} from "@gda/contracts";
+import type { AppVersionListItem, DiffAppSourceResponse, SourceDiffFile } from "@gda/contracts";
 import { ArrowRight, FileDiff } from "lucide-react";
+import { useEffect, useMemo, useState, useTransition } from "react";
 
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
 import { SourceFileDiff } from "@/components/source-file-diff";
+import { Badge } from "@/components/ui/badge";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { diffAppSourceAction } from "@/lib/actions";
 import { formatTimestamp } from "@/lib/utils";
 
@@ -42,9 +32,7 @@ export function DiffTab({
   const [error] = useState<string | undefined>(loadError);
   const [contentPending, startContentTransition] = useTransition();
   const [contentError, setContentError] = useState<string | undefined>(undefined);
-  const [content, setContent] = useState<DiffAppSourceResponse | undefined>(
-    undefined,
-  );
+  const [content, setContent] = useState<DiffAppSourceResponse | undefined>(undefined);
   const [selectedPath, setSelectedPath] = useState<string | undefined>(undefined);
 
   // Default base = active production version when present; else previous of newest.
@@ -69,18 +57,17 @@ export function DiffTab({
   const baseItem = versions.find((item) => item.appVersion.id === resolvedBaseId);
   const headItem = versions.find((item) => item.appVersion.id === resolvedHeadId);
   const sameCommit =
-    baseItem !== undefined
-    && headItem !== undefined
-    && baseItem.appVersion.sourceIdentity.commitSha
-      === headItem.appVersion.sourceIdentity.commitSha;
+    baseItem !== undefined &&
+    headItem !== undefined &&
+    baseItem.appVersion.sourceIdentity.commitSha === headItem.appVersion.sourceIdentity.commitSha;
 
   // Load true base..head file contents when both versions are selected and differ.
   useEffect(() => {
     if (
-      resolvedBaseId === undefined
-      || resolvedHeadId === undefined
-      || resolvedBaseId === resolvedHeadId
-      || sameCommit
+      resolvedBaseId === undefined ||
+      resolvedHeadId === undefined ||
+      resolvedBaseId === resolvedHeadId ||
+      sameCommit
     ) {
       setContent(undefined);
       setSelectedPath(undefined);
@@ -91,11 +78,7 @@ export function DiffTab({
     let cancelled = false;
     setContentError(undefined);
     startContentTransition(async () => {
-      const result = await diffAppSourceAction(
-        appId,
-        resolvedBaseId,
-        resolvedHeadId,
-      );
+      const result = await diffAppSourceAction(appId, resolvedBaseId, resolvedHeadId);
       if (cancelled) {
         return;
       }
@@ -136,8 +119,8 @@ export function DiffTab({
 
         {versions.length === 0 ? (
           <p className="text-muted-foreground text-sm">
-            No promoted app versions yet. Approve a build on the Build tab to
-            create the first version.
+            No promoted app versions yet. Approve a build on the Build tab to create the first
+            version.
           </p>
         ) : versions.length === 1 ? (
           <SingleVersionPanel
@@ -181,14 +164,10 @@ export function DiffTab({
               </p>
             ) : null}
 
-            {contentError ? (
-              <p className="text-destructive text-sm">{contentError}</p>
-            ) : null}
+            {contentError ? <p className="text-destructive text-sm">{contentError}</p> : null}
 
             {contentPending && content === undefined && !sameCommit ? (
-              <p className="text-muted-foreground text-sm">
-                Computing source diff…
-              </p>
+              <p className="text-muted-foreground text-sm">Computing source diff…</p>
             ) : null}
 
             {content !== undefined ? (
@@ -253,7 +232,7 @@ function VersionPicker({
 }) {
   return (
     <label className="space-y-1.5 text-sm">
-      <span className="text-muted-foreground text-xs font-medium uppercase tracking-wide">
+      <span className="text-muted-foreground text-xs font-medium tracking-wide uppercase">
         {label}
       </span>
       <select
@@ -277,24 +256,17 @@ function VersionPicker({
   );
 }
 
-function SingleVersionPanel({
-  item,
-  isActive,
-}: {
-  item: AppVersionListItem;
-  isActive: boolean;
-}) {
+function SingleVersionPanel({ item, isActive }: { item: AppVersionListItem; isActive: boolean }) {
   const { appVersion } = item;
   return (
     <div className="space-y-3">
       <p className="text-muted-foreground text-sm">
-        Only one promoted version exists. Promote another build to compare
-        deploy-to-deploy source changes.
+        Only one promoted version exists. Promote another build to compare deploy-to-deploy source
+        changes.
       </p>
       <p className="flex flex-wrap items-center gap-2 text-sm">
         <span className="font-mono text-xs">
-          {appVersion.sourceIdentity.deployBranch}@
-          {shortSha(appVersion.sourceIdentity.commitSha)}
+          {appVersion.sourceIdentity.deployBranch}@{shortSha(appVersion.sourceIdentity.commitSha)}
         </span>
         {isActive ? <Badge variant="secondary">production</Badge> : null}
         <span className="text-muted-foreground text-xs">
@@ -320,9 +292,7 @@ function ContentDiffPanel({
 }) {
   if (content.filesChanged === 0) {
     return (
-      <p className="text-muted-foreground text-sm">
-        No source file changes between these commits.
-      </p>
+      <p className="text-muted-foreground text-sm">No source file changes between these commits.</p>
     );
   }
 
@@ -334,9 +304,7 @@ function ContentDiffPanel({
         <p className="text-sm font-medium">
           {content.filesChanged} file{content.filesChanged !== 1 ? "s" : ""} changed
         </p>
-        {loading ? (
-          <span className="text-muted-foreground text-xs">Updating…</span>
-        ) : null}
+        {loading ? <span className="text-muted-foreground text-xs">Updating…</span> : null}
         {truncated ? (
           <span className="text-muted-foreground text-xs">
             showing first {content.files.length}
@@ -359,9 +327,7 @@ function ContentDiffPanel({
                       : "hover:bg-muted/60 w-full rounded px-2 py-1.5 text-left font-mono text-xs"
                   }
                 >
-                  <span className="text-muted-foreground mr-2">
-                    {statusGlyph(file.status)}
-                  </span>
+                  <span className="text-muted-foreground mr-2">{statusGlyph(file.status)}</span>
                   {file.path}
                 </button>
               </li>

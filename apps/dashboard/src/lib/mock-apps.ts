@@ -47,8 +47,6 @@ export async function listMockApps(): Promise<DashboardAppSummary[]> {
 }
 
 // Looks up one seeded app by id for isolated UI experiments.
-export async function findMockApp(
-  appId: string,
-): Promise<DashboardAppSummary | undefined> {
+export async function findMockApp(appId: string): Promise<DashboardAppSummary | undefined> {
   return MOCK_APPS.find((app) => app.id === appId);
 }

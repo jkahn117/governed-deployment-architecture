@@ -1,19 +1,34 @@
-import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep, type WorkflowStepEvent } from "cloudflare:workers";
-import { NonRetryableError } from "cloudflare:workflows";
+/** Governed canonical build orchestration on @cloudflare/ci CIWorkflow runners. */
+import {
+  CIWorkflow,
+  type CiContext,
+  type CiParams,
+  type CiRunnerResult,
+  type CloudflareArtifacts,
+} from "@cloudflare/ci";
+import type { CiBindings, DirectoryBackup } from "@cloudflare/ci/worker";
 import type {
   CanonicalBuildWorkflowPayload,
   CanonicalBuildWorkflowResult,
 } from "@gda/build-lifecycle";
-import { logger } from "../lib.js";
-import { compose } from "../compose.js";
+import type { WorkflowEvent, WorkflowStep, WorkflowStepEvent } from "cloudflare:workers";
+import { NonRetryableError } from "cloudflare:workflows";
+
+import { compose, type Services } from "../compose.js";
 import {
-  runBuildStep,
-  runCheckoutAndInstallStep,
-  runPublishArtifactStep,
-  runServePreviewStep,
-  runStoreArtifactStep,
+  evaluateCiSourcePolicyStep,
+  prepareCiBuildStep,
+  runStoreArtifactBytesStep,
   runValidateArtifactContractStep,
 } from "./build-phase.js";
+import {
+  parseOutputFacts,
+  parseSourceInspectionFacts,
+  type OutputFacts,
+  type SourceInspectionFacts,
+} from "./ci-facts.js";
+import { runGovernedCiSequence } from "./ci-pipeline-sequence.js";
+import { acceptDirectArtifactsPush } from "./direct-artifacts-push.js";
 import { executePromotion } from "./promotion-phase.js";
 import {
   resolveBuildStepRuntime,
@@ -23,94 +38,184 @@ import {
 import { finishFailedBuild } from "./terminal-failure.js";
 import type {
   BuildCheckoutHandoff,
-  BuildPreviewHandoff,
   BuildPublishHandoff,
   ExecuteBuildInput,
   ExecuteBuildResult,
 } from "./types.js";
 
-/**
- * Canonical build Workflow: per-stage build steps → wait for human approval → promote.
- *
- * Build-phase stages are discrete `step.do` calls with typed handoffs and
- * per-stage retries so the Workflow UI matches build-session stage granularity.
- * Promotion stays one step with internal checkpointing. Tenant progress still
- * streams via build-session events; operators use Workflow steps.
- */
+type CanonicalBuildClaim = {
+  payload: CanonicalBuildWorkflowPayload;
+  handoff: BuildCheckoutHandoff;
+};
 
-// Human approval event type; payload carries the approving actor for audit.
 type BuildApprovalEvent = {
   actorId: string;
   diagnostics?: { correlationId: string };
 };
 
-function isExecuteBuildResult(
-  value: BuildCheckoutHandoff | BuildPublishHandoff | BuildPreviewHandoff | ExecuteBuildResult,
-): value is ExecuteBuildResult {
-  return "status" in value && (value.status === "failed" || value.status === "preview-ready");
-}
+// Stage snapshots only bridge CI runners and the immediate review restore. Keep
+// enough retry headroom above the five-minute build quota without retaining
+// execution state through the human approval window.
+const ciSnapshotRetentionSeconds = 60 * 60;
 
-function isPreviewReady(
-  value: BuildCheckoutHandoff | Extract<ExecuteBuildResult, { status: "preview-ready" }>,
-): value is Extract<ExecuteBuildResult, { status: "preview-ready" }> {
-  return "status" in value && value.status === "preview-ready";
-}
-
-export class CanonicalBuildWorkflow extends WorkflowEntrypoint<
-  Env,
-  CanonicalBuildWorkflowPayload
-> {
-  override async run(
-    event: Readonly<WorkflowEvent<CanonicalBuildWorkflowPayload>>,
+/**
+ * CIWorkflow validates and normalizes Artifacts input, while pipeline() keeps
+ * claim and policy application steps ahead of all tenant-controlled commands.
+ */
+export class CanonicalBuildWorkflow extends CIWorkflow<CloudflareArtifacts, Env & CiBindings> {
+  protected override async pipeline(
+    event: WorkflowEvent<CiParams<CloudflareArtifacts>>,
     step: WorkflowStep,
-  ): Promise<CanonicalBuildWorkflowResult> {
-    const payload = event.payload;
-
-    // Scoped child logger for this build invocation — isolated so concurrent
-    // workflow instances don't bleed context. Background surface: no HTTP
-    // request, so no wide event; produces traditional structured log entries.
-    const log = logger.child({
-      component: "build-workflow",
-      buildId: payload.buildAttemptId,
-      appId: payload.appId,
-      ...(payload.diagnostics !== undefined
-        ? { correlationId: payload.diagnostics.correlationId }
-        : {}),
-    });
-    log.info("build workflow started");
-
-    // Compose all resolved ports once from env. Each step resolver receives
-    // Services instead of env, so no workflow code imports bindings.ts.
+    ci: CiContext,
+  ): Promise<void> {
     const services = await compose(this.env);
+    if (services === undefined) {
+      throw new NonRetryableError("control-plane services were unavailable");
+    }
 
-    // Funnel ANY escaped error (a thrown lookup/persistence error, retry
-    // exhaustion, or a NonRetryableError binding guard) into a single terminal
-    // failure step. Without this, such failures fail the Workflow at the
-    // platform level but leave the BuildAttempt stuck in a non-terminal state
-    // with no failureMessage and a leaked preview sandbox — invisible to clients
-    // polling build status. Durable execution guarantees this catch runs even
-    // after retry exhaustion, so every build reaches a reported terminal state.
+    let activePayload: CanonicalBuildWorkflowPayload | undefined;
+    let activeHandoff: BuildCheckoutHandoff | undefined;
     try {
-      return await this.runOrchestration(event, step, services);
-    } catch (error) {
-      const failureMessage = error instanceof Error ? error.message : String(error);
+      await runGovernedCiSequence<
+        CanonicalBuildClaim,
+        SourceInspectionFacts,
+        CiRunnerResult,
+        OutputFacts
+      >({
+        claim: async () => {
+          const claimed = await step.do(
+            "claim canonical build",
+            { retries: { limit: 3, delay: "2 seconds", backoff: "exponential" } },
+            async () => this.claimBuild(event, services),
+          );
+          if (claimed.kind === "exit") {
+            return claimed;
+          }
 
-      return step.do(
+          activePayload = claimed.payload;
+          const handoff = await step.do(
+            "prepare source inspection",
+            { retries: { limit: 3, delay: "2 seconds", backoff: "exponential" } },
+            async () =>
+              prepareCiBuildStep(
+                await this.buildInput(event.instanceId, claimed.payload, services),
+              ),
+          );
+          activeHandoff = handoff;
+          return { kind: "claimed", value: { payload: claimed.payload, handoff } };
+        },
+        inspect: async (claim) => {
+          const source = requireArtifactsSource(claim.handoff);
+          const result = await ci.runner({
+            name: "inspect governed source",
+            command: services.ciRunnerManager.buildSourceInspectionCommand({
+              beforeCommitSha: source.beforeCommitSha,
+              afterCommitSha: source.afterCommitSha,
+              templateId: claim.handoff.templateId,
+              editablePaths: claim.handoff.allowedEditablePaths.map((entry) => entry.path),
+            }),
+            sourceControlCredentials: true,
+            env: {
+              BEFORE_SHA: source.beforeCommitSha,
+              AFTER_SHA: source.afterCommitSha,
+            },
+            config: { snapshotRetentionSeconds: ciSnapshotRetentionSeconds },
+          });
+          assertRunnerSucceeded(result, "source inspection");
+          return { facts: parseSourceInspectionFacts(result), runner: result };
+        },
+        evaluatePolicy: async (claim, facts) =>
+          step.do(
+            "evaluate and persist source policy",
+            { retries: { limit: 3, delay: "2 seconds", backoff: "exponential" } },
+            async () =>
+              evaluateCiSourcePolicyStep(
+                await this.buildInput(event.instanceId, claim.payload, services),
+                claim.handoff,
+                facts.changedPaths,
+              ),
+          ),
+        deny: async () => {
+          // evaluateCiSourcePolicyStep durably failed and cleaned the session.
+        },
+        install: async (runner) => {
+          const handoff = requireActiveHandoff(activeHandoff);
+          const result = await runner.runner({
+            name: "install governed dependencies",
+            command: [
+              services.ciRunnerManager.buildPlatformOverlayCommand({
+                templateId: handoff.templateId,
+                workspaceDir: "/workspace",
+                editablePaths: handoff.allowedEditablePaths.map((entry) => entry.path),
+              }),
+              services.ciRunnerManager.buildInstallDependenciesCommand(),
+            ].join(" && "),
+            config: { snapshotRetentionSeconds: ciSnapshotRetentionSeconds },
+          });
+          assertRunnerSucceeded(result, "dependency install");
+          return result;
+        },
+        build: async (runner) => {
+          const handoff = requireActiveHandoff(activeHandoff);
+          const result = await runner.runner({
+            name: "run governed build",
+            command: [
+              services.ciRunnerManager.buildPlatformOverlayCommand({
+                templateId: handoff.templateId,
+                workspaceDir: "/workspace",
+                editablePaths: handoff.allowedEditablePaths.map((entry) => entry.path),
+              }),
+              handoff.buildCommand,
+            ].join(" && "),
+            cwd: ".",
+            config: { snapshotRetentionSeconds: ciSnapshotRetentionSeconds },
+          });
+          assertRunnerSucceeded(result, "build");
+          return result;
+        },
+        inspectOutput: async (runner) => {
+          const handoff = requireActiveHandoff(activeHandoff);
+          const result = await runner.runner({
+            name: "inspect governed output",
+            command: services.ciRunnerManager.buildOutputFactsCommand({
+              outputDirectory: handoff.outputDirectory,
+              templateId: handoff.templateId,
+              editablePaths: handoff.allowedEditablePaths.map((entry) => entry.path),
+            }),
+            config: { snapshotRetentionSeconds: ciSnapshotRetentionSeconds },
+          });
+          assertRunnerSucceeded(result, "output inspection");
+          return { facts: parseOutputFacts(result), runner: result };
+        },
+        review: async (claim, facts, runner) => {
+          await this.reviewAndPromote(
+            event.instanceId,
+            claim,
+            facts,
+            runner.snapshot,
+            step,
+            services,
+          );
+        },
+      });
+    } catch (error) {
+      const failurePayload = activePayload;
+      if (failurePayload === undefined) {
+        throw error;
+      }
+      const failureMessage = error instanceof Error ? error.message : String(error);
+      await step.do(
         "record terminal build failure",
         { retries: { limit: 3, delay: "5 seconds", backoff: "exponential" } },
         async () => {
-          const runtime = await resolveFailureStepRuntime(services, payload);
-
-          // Without the session binding we cannot write terminal state; report
-          // failed so the Workflow result still reflects the outcome.
+          const runtime = await resolveFailureStepRuntime(services, failurePayload);
           if (runtime === undefined) {
-            return { buildAttemptId: payload.buildAttemptId, status: "failed" as const };
+            return;
           }
-
-          return finishFailedBuild({
+          await finishFailedBuild({
             ...runtime,
-            buildAttemptId: payload.buildAttemptId,
-            buildSessionId: payload.buildSessionId,
+            buildAttemptId: failurePayload.buildAttemptId,
+            buildSessionId: failurePayload.buildSessionId,
             failureMessage: `canonical build workflow failed: ${failureMessage}`,
             now: new Date().toISOString(),
           });
@@ -119,199 +224,197 @@ export class CanonicalBuildWorkflow extends WorkflowEntrypoint<
     }
   }
 
-  // The build → approval → promotion orchestration. Kept as a separate method so
-  // run() can wrap it in a single terminal-failure funnel (see run() above).
-  private async runOrchestration(
-    event: Readonly<WorkflowEvent<CanonicalBuildWorkflowPayload>>,
+  private async claimBuild(
+    event: WorkflowEvent<CiParams<CloudflareArtifacts>>,
+    services: Services,
+  ): Promise<{ kind: "claimed"; payload: CanonicalBuildWorkflowPayload } | { kind: "exit" }> {
+    const result = await acceptDirectArtifactsPush({
+      repository: services.repository,
+      services,
+      event: toArtifactsPushEvent(event.payload),
+      nativeWorkflowInstanceId: event.instanceId,
+    });
+    if (result.status === "rejected") {
+      return { kind: "exit" };
+    }
+    if (
+      result.enqueued.role === "duplicate" ||
+      result.enqueued.workflowInstanceId !== event.instanceId
+    ) {
+      return { kind: "exit" };
+    }
+    return {
+      kind: "claimed",
+      payload: {
+        ...result.enqueued.workflowPayload,
+        workflowInstanceId: event.instanceId,
+      },
+    };
+  }
+
+  private async buildInput(
+    instanceId: string,
+    payload: CanonicalBuildWorkflowPayload,
+    services: Services,
+  ): Promise<ExecuteBuildInput> {
+    const runtime = await resolveBuildStepRuntime(services, payload);
+    if (runtime === undefined) {
+      throw new NonRetryableError("build session binding was unavailable");
+    }
+    return {
+      ...runtime,
+      payload: { ...payload, workflowInstanceId: instanceId },
+    };
+  }
+
+  private async reviewAndPromote(
+    instanceId: string,
+    claim: CanonicalBuildClaim,
+    facts: OutputFacts,
+    snapshot: DirectoryBackup,
     step: WorkflowStep,
-    services: Awaited<ReturnType<typeof compose>>,
+    services: Services,
   ): Promise<CanonicalBuildWorkflowResult> {
-    const payload = event.payload;
-
-    const buildInput = async (): Promise<ExecuteBuildInput> => {
-      const runtime = await resolveBuildStepRuntime(services, payload);
-
-      if (runtime === undefined) {
+    const input = await this.buildInput(instanceId, claim.payload, services);
+    const published: BuildPublishHandoff = {
+      ...claim.handoff,
+      manifestHash: facts.manifestHash,
+      outputFiles: facts.outputFiles,
+      outputDirectory: facts.outputDirectory,
+    };
+    const contracted = await step.do("validate artifact contract", async () => {
+      const result = await runValidateArtifactContractStep(input, published);
+      if (isBuildResult(result)) {
         throw new NonRetryableError(
-          "build session binding was not available in the canonical build workflow",
+          result.status === "failed"
+            ? result.failureMessage
+            : "unexpected preview-ready checkpoint",
         );
       }
+      return result;
+    });
 
-      return {
-        ...runtime,
-        ...(services?.artifactsManager !== undefined
-          ? { artifactsManager: services.artifactsManager }
-          : {}),
-        payload: { ...payload, workflowInstanceId: event.instanceId },
-      };
-    };
-
-    // --- Build phase: per-stage steps with typed handoffs ---
-
-    // Each step throws on failure so Workflow retries apply. Successful handoffs
-    // (and preview-ready short-circuit) are returned as serializable step output.
-    const checkoutResult = await step.do(
-      "checkout and install",
-      { retries: { limit: 2, delay: "10 seconds", backoff: "exponential" }, timeout: "10 minutes" },
-      async (): Promise<BuildCheckoutHandoff | Extract<ExecuteBuildResult, { status: "preview-ready" }>> => {
-        const result = await runCheckoutAndInstallStep(await buildInput());
-        if (isExecuteBuildResult(result)) {
-          if (result.status === "preview-ready") {
-            return result;
-          }
-          // Policy denies already terminal-failed durable state — non-retryable.
-          if (result.failureKind === "policy-denied") {
-            throw new NonRetryableError(result.failureMessage);
-          }
-          throw new Error(result.failureMessage);
-        }
-        return result;
-      },
-    );
-
-    if (isPreviewReady(checkoutResult)) {
-      // Already preview-ready short-circuit — skip remaining build steps.
-      return this.waitAndPromote(event, step, services, checkoutResult);
-    }
-
-    const buildHandoff = await step.do(
-      "run build",
-      { retries: { limit: 1, delay: "10 seconds", backoff: "exponential" }, timeout: "15 minutes" },
-      async (): Promise<BuildCheckoutHandoff> => {
-        const result = await runBuildStep(await buildInput(), checkoutResult);
-        if (isExecuteBuildResult(result)) {
-          throw new Error(result.status === "failed" ? result.failureMessage : "unexpected preview-ready");
-        }
-        return result;
-      },
-    );
-
-    const publishHandoff = await step.do(
-      "publish artifact",
-      { retries: { limit: 2, delay: "10 seconds", backoff: "exponential" }, timeout: "5 minutes" },
-      async (): Promise<BuildPublishHandoff> => {
-        const result = await runPublishArtifactStep(await buildInput(), buildHandoff);
-        if (isExecuteBuildResult(result)) {
-          throw new Error(result.status === "failed" ? result.failureMessage : "unexpected preview-ready");
-        }
-        return result;
-      },
-    );
-
-    // Contract violations are terminal: failBuild inside helper + NonRetryableError.
-    const contractHandoff = await step.do(
-      "validate artifact contract",
-      { retries: { limit: 0, delay: "1 second" }, timeout: "1 minute" },
-      async (): Promise<BuildPublishHandoff> => {
-        const result = await runValidateArtifactContractStep(await buildInput(), publishHandoff);
-        if (isExecuteBuildResult(result)) {
-          throw new NonRetryableError(
-            result.status === "failed" ? result.failureMessage : "unexpected preview-ready",
-          );
-        }
-        return result;
-      },
-    );
-
-    const previewHandoff = await step.do(
-      "serve preview",
-      { retries: { limit: 1, delay: "10 seconds", backoff: "exponential" }, timeout: "10 minutes" },
-      async (): Promise<BuildPreviewHandoff> => {
-        const result = await runServePreviewStep(await buildInput(), contractHandoff);
-        if (isExecuteBuildResult(result)) {
-          throw new Error(result.status === "failed" ? result.failureMessage : "unexpected preview-ready");
-        }
-        return result;
-      },
-    );
-
-    const buildResult = await step.do(
-      "store artifact",
-      { retries: { limit: 1, delay: "10 seconds", backoff: "exponential" }, timeout: "5 minutes" },
-      async (): Promise<Extract<ExecuteBuildResult, { status: "preview-ready" }>> => {
-        const result = await runStoreArtifactStep(await buildInput(), previewHandoff);
-        if (result.status === "failed") {
-          throw new Error(result.failureMessage);
-        }
-        return result;
-      },
-    );
-
-    return this.waitAndPromote(event, step, services, buildResult);
+    await step.do("restore review snapshot", async () => {
+      await services.reviewSandboxManager.restore({
+        sandboxName: claim.handoff.sandboxName,
+        snapshot,
+      });
+    });
+    const previewed = await step.do("serve preview", async () => {
+      const preview = await services.reviewSandboxManager.serve({
+        sandboxName: contracted.sandboxName,
+        workspaceDir: contracted.workspaceDir,
+        outputDirectory: contracted.outputDirectory,
+      });
+      return { ...contracted, previewUrl: preview.previewUrl };
+    });
+    const buildResult = await step.do("store artifact", async () => {
+      const archiveBytes = await services.reviewSandboxManager.readArchive({
+        sandboxName: previewed.sandboxName,
+        workspaceDir: previewed.workspaceDir,
+        outputDirectory: previewed.outputDirectory,
+      });
+      const result = await runStoreArtifactBytesStep(input, previewed, archiveBytes);
+      if (result.status === "failed") {
+        throw new Error(result.failureMessage);
+      }
+      return result;
+    });
+    return this.waitAndPromote(instanceId, claim.payload, buildResult, step, services);
   }
 
   private async waitAndPromote(
-    event: Readonly<WorkflowEvent<CanonicalBuildWorkflowPayload>>,
-    step: WorkflowStep,
-    services: Awaited<ReturnType<typeof compose>>,
+    instanceId: string,
+    payload: CanonicalBuildWorkflowPayload,
     buildResult: Extract<ExecuteBuildResult, { status: "preview-ready" }>,
+    step: WorkflowStep,
+    services: Services,
   ): Promise<CanonicalBuildWorkflowResult> {
-    const payload = event.payload;
-
-    // --- Wait for human approval ---
-    // The dashboard calls POST /operations/approveBuild which sends this event.
-    // If the window expires, we clean up and mark the build failed.
-    let approvalEventWrapper: WorkflowStepEvent<BuildApprovalEvent> | undefined;
-
+    let approval: WorkflowStepEvent<BuildApprovalEvent>;
     try {
-      approvalEventWrapper = await step.waitForEvent<BuildApprovalEvent>(
+      approval = await step.waitForEvent<BuildApprovalEvent>(
         "wait for human approval in dashboard",
-        { type: "build-approved", timeout: "24 hours" },
+        { type: "build-approved", timeout: "90 minutes" },
       );
     } catch {
-      // Timeout or unexpected error: free the sandbox and mark the build failed.
-      return step.do(
-        "expire build on approval timeout",
-        { retries: { limit: 1, delay: "5 seconds" } },
-        async () => {
-          const runtime = await resolveFailureStepRuntime(services, payload);
-
-          if (runtime === undefined) {
-            return { buildAttemptId: payload.buildAttemptId, status: "failed" as const };
-          }
-
-          return finishFailedBuild({
-            ...runtime,
-            buildAttemptId: payload.buildAttemptId,
-            buildSessionId: payload.buildSessionId,
-            failureMessage: "build preview approval window expired",
-            now: new Date().toISOString(),
-          });
-        },
-      );
+      return step.do("expire build on approval timeout", async () => {
+        const runtime = await resolveFailureStepRuntime(services, payload);
+        if (runtime === undefined) {
+          return { buildAttemptId: payload.buildAttemptId, status: "failed" as const };
+        }
+        return finishFailedBuild({
+          ...runtime,
+          buildAttemptId: payload.buildAttemptId,
+          buildSessionId: payload.buildSessionId,
+          failureMessage: "build preview approval window expired",
+          now: new Date().toISOString(),
+        });
+      });
     }
 
-    // --- Promote to production (one step; internal checkpointing) ---
-    return step.do(
-      "promote to production",
-      { retries: { limit: 2, delay: "10 seconds", backoff: "exponential" }, timeout: "5 minutes" },
-      async () => {
-        const runtime = await resolvePromotionStepRuntime(services, payload);
-
-        if (runtime === undefined) {
-          throw new NonRetryableError(
-            "build session binding was not available during promotion",
-          );
-        }
-
-        // approvalEventWrapper is guaranteed defined here (set before the try/catch exited normally).
-        const approvalActorId = approvalEventWrapper?.payload.actorId ?? payload.actorId;
-        const diagnostics = approvalEventWrapper?.payload.diagnostics ?? payload.diagnostics;
-
-        return executePromotion({
-          ...runtime,
-          payload: {
-            ...payload,
-            // Use the approving actor for the deployment record audit trail.
-            actorId: approvalActorId,
-            ...(diagnostics !== undefined ? { diagnostics } : {}),
-            workflowInstanceId: event.instanceId,
-            // Use the promotion timestamp for all writes in this step.
-            now: new Date().toISOString(),
-          },
-          buildResult,
-        });
-      },
-    );
+    return step.do("promote to production", async () => {
+      const runtime = await resolvePromotionStepRuntime(services, payload);
+      if (runtime === undefined) {
+        throw new NonRetryableError("build session binding was unavailable during promotion");
+      }
+      return executePromotion({
+        ...runtime,
+        payload: {
+          ...payload,
+          actorId: approval.payload.actorId,
+          ...(approval.payload.diagnostics !== undefined
+            ? { diagnostics: approval.payload.diagnostics }
+            : {}),
+          workflowInstanceId: instanceId,
+          now: new Date().toISOString(),
+        },
+        buildResult,
+      });
+    });
   }
+}
+
+function toArtifactsPushEvent(params: CiParams<CloudflareArtifacts>): Record<string, unknown> {
+  return {
+    type: "cf.artifacts.repo.pushed",
+    source: {
+      type: "artifacts.repo",
+      namespace: params.owner,
+      repoName: params.repo,
+    },
+    payload: {
+      ref: params.ref,
+      before: params.beforeSha ?? "0000000000000000000000000000000000000000",
+      after: params.sha,
+      commits: [],
+    },
+  };
+}
+
+function requireArtifactsSource(
+  handoff: BuildCheckoutHandoff,
+): Extract<BuildCheckoutHandoff["sourceSelection"], { kind: "artifacts-checkout" }> {
+  if (handoff.sourceSelection.kind !== "artifacts-checkout") {
+    throw new Error("canonical CI workflow requires an Artifacts source checkout");
+  }
+  return handoff.sourceSelection;
+}
+
+function assertRunnerSucceeded(result: CiRunnerResult, stage: string): void {
+  if (result.exitCode !== 0) {
+    throw new Error(`${stage} runner exited with code ${result.exitCode}`);
+  }
+}
+
+function requireActiveHandoff(handoff: BuildCheckoutHandoff | undefined): BuildCheckoutHandoff {
+  if (handoff === undefined) {
+    throw new Error("canonical build handoff was not available");
+  }
+  return handoff;
+}
+
+function isBuildResult(
+  value: BuildPublishHandoff | ExecuteBuildResult,
+): value is ExecuteBuildResult {
+  return "status" in value;
 }

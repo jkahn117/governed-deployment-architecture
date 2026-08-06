@@ -1,9 +1,10 @@
+import type { OperationId, OperationRequest, OperationResponse } from "@gda/operations";
 import { env } from "cloudflare:workers";
 import { headers } from "next/headers";
-import type { OperationId, OperationRequest, OperationResponse } from "@gda/operations";
 
 import { invokeCatalogOperation } from "@/lib/catalog-operation";
 import type { DashboardAppSummary } from "@/lib/mock-apps";
+import { cachedRead, DEFAULT_TTL_SECONDS, tenantScopedKey } from "@/lib/server-cache";
 
 /**
  * Server-only client for the control-plane HTTP API.
@@ -91,6 +92,29 @@ async function callOperation<Id extends OperationId>(
   }
 }
 
+// Cached variant of callOperation for read-only operations. The cache key is
+// tenant-scoped (via the forwarded `x-gda-tenant-id` header) plus the
+// operation id and canonicalized body, so tenant-scoped reads with empty
+// bodies (listApps, getTenantQuotaUsage, getTenantAiUsageMetrics) stay
+// isolated while app-scoped reads de-duplicate per app. Only successful
+// results are cached (ok:true); failures always fall through fresh so a
+// transient control-plane error never poisons the cache. When the tenant id
+// is unavailable the key is undefined and caching is skipped entirely. Writes
+// and tenant-supplied-SQL/query reads keep using callOperation directly.
+async function callReadOperation<Id extends OperationId>(
+  operationId: Id,
+  body: OperationRequest<Id>,
+  ttlSeconds: number = DEFAULT_TTL_SECONDS,
+): DashboardOperationResult<Id> {
+  const key = await tenantScopedKey(operationId, JSON.stringify(body));
+  return cachedRead(
+    key,
+    ttlSeconds,
+    () => callOperation(operationId, body),
+    (result) => result.ok,
+  );
+}
+
 // Enumerates the tenant's apps via the real control-plane endpoint. The full App
 // record is returned; we project it to DashboardAppSummary so callers and views
 // are unaffected by the swap from the previous mock.
@@ -110,16 +134,14 @@ export async function listApps(): Promise<DashboardAppSummary[]> {
     publicUrl: buildFixedAppUrl(app.slug),
     status: app.status,
     ...(app.archivedAt === undefined ? {} : { archivedAt: app.archivedAt }),
-    ...(app.archiveCleanup === undefined
-      ? {}
-      : { archiveCleanup: app.archiveCleanup }),
+    ...(app.archiveCleanup === undefined ? {} : { archiveCleanup: app.archiveCleanup }),
   }));
 }
 
 // Returns the raw control-plane list result for write orchestration paths that
 // need to distinguish an empty tenant from an unreachable/unauthorized API.
 export async function listAppsResult(): DashboardOperationResult<"listApps"> {
-  return callOperation("listApps", {});
+  return callReadOperation("listApps", {});
 }
 
 // Builds the fixed public app URL from the app record's slug. The app is served
@@ -145,10 +167,7 @@ export function buildFixedAppUrl(appSlug: string): string {
 export async function getAppDeploymentInstructions(
   appId: string,
 ): DashboardOperationResult<"getAppDeploymentInstructions"> {
-  return callOperation(
-    "getAppDeploymentInstructions",
-    { appId },
-  );
+  return callReadOperation("getAppDeploymentInstructions", { appId });
 }
 
 // Discovers the current build for an app by app id alone (newest running/queued
@@ -158,7 +177,7 @@ export async function getAppDeploymentInstructions(
 export async function getCurrentBuildForApp(
   appId: string,
 ): DashboardOperationResult<"getCurrentBuildForApp"> {
-  return callOperation("getCurrentBuildForApp", {
+  return callReadOperation("getCurrentBuildForApp", {
     appId,
   });
 }
@@ -169,7 +188,7 @@ export async function getCurrentBuildForApp(
 export async function getPlatformOverview(
   horizon: "1h" | "24h" | "7d" | "30d",
 ): DashboardOperationResult<"getPlatformOverview"> {
-  return callOperation("getPlatformOverview", { horizon });
+  return callReadOperation("getPlatformOverview", { horizon });
 }
 
 // A verified human promotes a preview-ready build to
@@ -182,9 +201,7 @@ export async function approveBuild(
 
 // Irreversibly archives a tenant app. Repeating this operation is also the
 // control-plane contract for restarting failed cleanup.
-export async function archiveApp(
-  appId: string,
-): DashboardOperationResult<"archiveApp"> {
+export async function archiveApp(appId: string): DashboardOperationResult<"archiveApp"> {
   return callOperation("archiveApp", { appId });
 }
 
@@ -216,19 +233,19 @@ export async function queryAppDatabase(
 export async function listAppPolicyDecisions(
   appId: string,
 ): DashboardOperationResult<"listAppPolicyDecisions"> {
-  return callOperation("listAppPolicyDecisions", { appId });
+  return callReadOperation("listAppPolicyDecisions", { appId });
 }
 
 // Lists retained AppVersions (source commit history) for the Diff tab. Newest
 // first; includes path-level source summaries when the producing build recorded them.
-export async function listAppVersions(
-  appId: string,
-): DashboardOperationResult<"listAppVersions"> {
-  return callOperation("listAppVersions", { appId });
+export async function listAppVersions(appId: string): DashboardOperationResult<"listAppVersions"> {
+  return callReadOperation("listAppVersions", { appId });
 }
 
 // True base..head source file contents for the Diff tab (Pierre renderer).
 // Control plane reads Artifacts binding content; the dashboard only receives capped text pairs.
+// Intentionally not cached: the payload is large and on-demand (a user picks two
+// versions), so caching it would bloat the per-colo cache for little reuse.
 export async function diffAppSource(
   appId: string,
   baseAppVersionId: string,
@@ -247,59 +264,33 @@ export async function diffAppSource(
 export async function getTenantAiUsageMetrics(
   horizon: "1h" | "24h" | "7d" | "30d" = "24h",
 ): DashboardOperationResult<"getTenantAiUsageMetrics"> {
-  return callOperation(
-    "getTenantAiUsageMetrics",
-    { horizon },
-  );
+  return callReadOperation("getTenantAiUsageMetrics", { horizon });
 }
 
 // Reads current usage vs. limit for each tracked tenant quota dimension.
 // Used by the quota footer on all pages; tenant is resolved server-side.
 export async function getTenantQuotaUsage(): DashboardOperationResult<"getTenantQuotaUsage"> {
-  return callOperation("getTenantQuotaUsage", {});
+  return callReadOperation("getTenantQuotaUsage", {});
 }
 
 // Prepares the app's Artifacts-backed source repository before the first push.
 export async function prepareSourceRepository(
   appId: string,
 ): DashboardOperationResult<"prepareSourceRepository"> {
-  return callOperation(
-    "prepareSourceRepository",
-    { appId },
-  );
+  return callOperation("prepareSourceRepository", { appId });
 }
 
 // Reads recent log entries for one app from the gda_app_logs WAE dataset (written
 // by the Tail Worker). Returns newest-first, capped at the control plane's default
 // (50). Tenant isolation is enforced server-side; the dashboard forwards identity.
-export async function getAppLogs(
-  appId: string,
-): DashboardOperationResult<"getAppLogs"> {
-  return callOperation("getAppLogs", { appId });
+export async function getAppLogs(appId: string): DashboardOperationResult<"getAppLogs"> {
+  return callReadOperation("getAppLogs", { appId });
 }
 
 // Reads the platform-synthesized wrangler config persisted on the latest
 // deployment. Shows what the platform actually deployed on the tenant's behalf
 // (bindings, compatibility flags, observability, tags). Used by the dashboard
 // Config tab. Tenant isolation enforced server-side; identity is forwarded.
-export async function getAppConfig(
-  appId: string,
-): DashboardOperationResult<"getAppConfig"> {
-  return callOperation("getAppConfig", { appId });
-}
-
-// Enqueues the first mock Artifacts push used by the live prototype before real
-// Artifacts events are wired to the queue.
-export async function enqueueDefaultArtifactsPush(
-  appId: string,
-): DashboardOperationResult<"enqueueMockArtifactsPush"> {
-  return callOperation(
-    "enqueueMockArtifactsPush",
-    {
-      appId,
-      commitSha: defaultTenantApp.commitSha,
-      changedPaths: [...defaultTenantApp.changedPaths],
-      sourceRepositorySizeBytes: defaultTenantApp.sourceRepositorySizeBytes,
-    },
-  );
+export async function getAppConfig(appId: string): DashboardOperationResult<"getAppConfig"> {
+  return callReadOperation("getAppConfig", { appId });
 }

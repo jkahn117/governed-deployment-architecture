@@ -41,29 +41,29 @@ app.post("/api/chat", async (context) => {
   ).all<{ name: string; description: string; price_cents: number }>();
 
   const inventoryContext = (results ?? [])
-    .map((product) => `${product.name}: ${product.description} ($${(product.price_cents / 100).toFixed(2)})`)
+    .map(
+      (product) =>
+        `${product.name}: ${product.description} ($${(product.price_cents / 100).toFixed(2)})`,
+    )
     .join("\n");
 
-  const aiResult = await context.env.AI.run(
-    "@cf/meta/llama-3.1-8b-instruct-fast",
-    {
-      messages: [
-        {
-          role: "system",
-          content:
-            "Answer customer questions using only the provided inventory context.",
-        },
-        {
-          role: "user",
-          content: `Inventory:\n${inventoryContext}\n\nQuestion: ${body.question}`,
-        },
-      ],
-    },
-  );
+  const aiResult = await context.env.AI.run("@cf/meta/llama-3.1-8b-instruct-fast", {
+    messages: [
+      {
+        role: "system",
+        content: "Answer customer questions using only the provided inventory context.",
+      },
+      {
+        role: "user",
+        content: `Inventory:\n${inventoryContext}\n\nQuestion: ${body.question}`,
+      },
+    ],
+  });
 
-  const answer = typeof aiResult.response === "string"
-    ? aiResult.response
-    : "I could not answer that question right now.";
+  const answer =
+    typeof aiResult.response === "string"
+      ? aiResult.response
+      : "I could not answer that question right now.";
 
   return context.json({ answer });
 });

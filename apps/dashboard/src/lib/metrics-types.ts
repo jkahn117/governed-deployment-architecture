@@ -15,3 +15,7 @@ export type MetricsOverviewResult =
   | { ok: false; reason: "unconfigured" | "query-failed"; message: string };
 
 export const DEFAULT_METRICS_HORIZON: MetricsHorizon = "30d";
+
+export function isMetricsHorizon(value: string | undefined): value is MetricsHorizon {
+  return value === "1h" || value === "24h" || value === "7d" || value === "30d";
+}

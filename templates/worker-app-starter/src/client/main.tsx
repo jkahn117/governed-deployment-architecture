@@ -1,6 +1,8 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
+
 import { App } from "./App.js";
+
 import "./styles.css";
 
 // SPA entry: mount the React app into the #root node defined in index.html.

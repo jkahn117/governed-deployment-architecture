@@ -24,7 +24,7 @@ export function createHttpDiagnostics(request: Request): OperationDiagnostics {
   return { correlationId: crypto.randomUUID() };
 }
 
-/** Creates diagnostics for queue/workflow consumers when no trusted HTTP boundary exists. */
+/** Creates diagnostics for Workflow events when no trusted HTTP boundary exists. */
 export function createBoundaryDiagnostics(input?: {
   diagnostics?: { correlationId?: string | undefined } | undefined;
 }): OperationDiagnostics {
@@ -34,7 +34,9 @@ export function createBoundaryDiagnostics(input?: {
 }
 
 /** Reads optional diagnostics from compatible payloads without making them durable-required. */
-export function readDiagnostics(value: unknown): { correlationId?: string | undefined } | undefined {
+export function readDiagnostics(
+  value: unknown,
+): { correlationId?: string | undefined } | undefined {
   if (!isRecord(value)) {
     return undefined;
   }

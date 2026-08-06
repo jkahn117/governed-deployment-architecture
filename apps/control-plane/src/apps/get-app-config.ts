@@ -1,7 +1,5 @@
-import {
-  type GetAppConfigRequest,
-  getAppConfigResponseSchema,
-} from "@gda/contracts";
+import { type GetAppConfigRequest, getAppConfigResponseSchema } from "@gda/contracts";
+
 import { notFound, type JsonResult, serviceUnavailable } from "../api/json.js";
 import type { CallerContext } from "../identity.js";
 import type { ControlPlaneRepository } from "../platforms/repository/repository.js";
@@ -61,8 +59,6 @@ export async function getAppConfig(input: {
 
   return {
     status: 200,
-    body: getAppConfigResponseSchema.parse(
-      config !== undefined ? { config } : {},
-    ),
+    body: getAppConfigResponseSchema.parse(config !== undefined ? { config } : {}),
   };
 }

@@ -74,7 +74,7 @@ do not parallelize steps that depend on earlier records or policy decisions.
    slug. If the slug is unavailable, ask for another.
 4. `get_deployment_instructions` and inspect `needsSourceRepositoryPreparation`.
 5. `prepare_source_repository` only when instructions say it is needed; wait for
-    it to complete before pushing.
+   it to complete before pushing.
 6. If the repository is already prepared but no usable write token is available,
    mint a fresh short-lived credential instead of re-running preparation.
 7. Before the first live Git push for a prepared repository, ensure the caller or
@@ -126,21 +126,22 @@ do not parallelize steps that depend on earlier records or policy decisions.
    not rename the app slug; repository names returned by source preparation are
    not public app routes. The `simulate_source_push` shim is not part of the
    normal MCP flow; use real Git push to the prepared Artifacts repository.
+
 9. Poll `find_build_attempt_by_source` for the build the push started.
 10. If the canonical build fails (including a template-contract violation or a
-     migration failure), report the failing phase and the control plane reason,
-     and stop. No deployment advances.
+    migration failure), report the failing phase and the control plane reason,
+    and stop. No deployment advances.
 11. **Human approval gate:** after the build reaches a preview, promotion and
-     deploy wait for explicit human approval (`approve_build`). This is a
-      **human-only** operation and is **not exposed as an agent tool**. The agent
-      cannot approve on its own: report that the build is awaiting approval, give
-      the app id and build attempt id, and stop until a human approves through the
-      dashboard. Do not loop forever waiting for an active deployment. Do not run
-      any local approval command, `pnpm` script, smoke script, or operation named
-      `approveBuild` / `approve_build`. Approval is dashboard-only.
+    deploy wait for explicit human approval (`approve_build`). This is a
+    **human-only** operation and is **not exposed as an agent tool**. The agent
+    cannot approve on its own: report that the build is awaiting approval, give
+    the app id and build attempt id, and stop until a human approves through the
+    dashboard. Do not loop forever waiting for an active deployment. Do not run
+    any local approval command, `pnpm` script, smoke script, or operation named
+    `approveBuild` / `approve_build`. Approval is dashboard-only.
 12. After a human approves, the control plane provisions D1, applies migrations,
-     deploys, and records the active `Deployment`. Poll deployment instructions
-     for the active deployment and report its URL.
+    deploys, and records the active `Deployment`. Poll deployment instructions
+    for the active deployment and report its URL.
 
 ## Querying The App Database
 

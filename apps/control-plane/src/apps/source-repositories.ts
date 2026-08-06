@@ -1,33 +1,29 @@
-import type {
-  App,
-  SourceRepository,
-  SourceRepositoryCredential,
-} from "@gda/contracts";
+import type { App, SourceRepository, SourceRepositoryCredential } from "@gda/contracts";
 import { templateVersions } from "@gda/template-registry";
-import type { ArtifactsManager } from "../platforms/artifacts/artifacts-manager.js";
+
 import { createId, isRecord, logger } from "../lib.js";
+import type { ArtifactsManager } from "../platforms/artifacts/artifacts-manager.js";
 
 /**
  * Source repository side-effect boundary for the Application Manager.
  *
  * The Worker uses Cloudflare Artifacts for real source repositories. Unit tests
- * and in-process smoke checks can omit the binding to use deterministic local
+ * can omit the binding to use deterministic local
  * placeholders, but a configured binding must either succeed or surface its real
  * Artifacts error.
  *
  * A new app repository is seeded by forking the platform-owned golden template
  * repository for the app's template (ADR-0004), so the prepared repo already
  * contains the starter tree a model/developer edits. The fork also gives the
- * tenant's first push a real `before` commit for the build runner's path diff.
+ * tenant's first push a real `before` commit for CI source inspection.
  *
- * SHIM(artifacts-test-double): the local-placeholder fallback below is scoped
- * to runs with no ARTIFACTS binding (Node tests / in-process smoke). The real
- * Worker path forks via the binding and does not fall back on binding failures.
+ * When no ARTIFACTS binding is present (Node tests), deterministic local
+ * placeholders are used instead. The real Worker path forks via the binding
+ * and does not fall back on binding failures.
  */
 export type PreparedSourceRepository = {
   sourceRepository: SourceRepository;
   credential: SourceRepositoryCredential;
-  requiresPushEventWiring: boolean;
 };
 
 export type MintedSourceRepositoryCredential = {
@@ -70,9 +66,7 @@ export async function prepareSourceRepositoryForApp(input: {
 // New apps use `slug` as the Artifacts repo name; old apps fall back to a stored
 // `repositoryName` (already prepared) then `projectName` (legacy generated name).
 export function createSourceRepositoryName(appRecord: App): string {
-  return appRecord.sourceRepository?.repositoryName
-    ?? appRecord.projectName
-    ?? appRecord.slug;
+  return appRecord.sourceRepository?.repositoryName ?? appRecord.projectName ?? appRecord.slug;
 }
 
 // Mints a short-lived repo credential for an already-prepared app repository
@@ -85,10 +79,7 @@ export async function mintSourceRepositoryCredentialForApp(input: {
   const artifacts = input.artifactsManager;
 
   if (artifacts === undefined) {
-    return createLocalMintedSourceRepositoryCredential(
-      input.sourceRepository,
-      input.appId,
-    );
+    return createLocalMintedSourceRepositoryCredential(input.sourceRepository, input.appId);
   }
 
   try {
@@ -120,10 +111,7 @@ function describeArtifactsError(error: unknown): string {
 
   if (isRecord(error)) {
     const code = readStringProperty(error, "code");
-    const numericCode =
-      typeof error["numericCode"] === "number"
-        ? error["numericCode"]
-        : undefined;
+    const numericCode = typeof error["numericCode"] === "number" ? error["numericCode"] : undefined;
 
     if (code !== undefined || numericCode !== undefined) {
       return `${message} (code=${code ?? "?"}, numericCode=${numericCode ?? "?"})`;
@@ -199,12 +187,13 @@ async function createArtifactsPreparedSourceRepository(input: {
     resolvedGitRemoteUrl = existingSourceRepository!.gitRemoteUrl;
   }
 
-  const tokenResult = createdRepository !== undefined
-    ? {
-        plaintext: createdRepository.token,
-        expiresAt: createdRepository.tokenExpiresAt,
-      }
-    : existingRepositoryToken;
+  const tokenResult =
+    createdRepository !== undefined
+      ? {
+          plaintext: createdRepository.token,
+          expiresAt: createdRepository.tokenExpiresAt,
+        }
+      : existingRepositoryToken;
 
   if (tokenResult === undefined) {
     throw new Error("Artifacts repository token was not returned");
@@ -226,14 +215,8 @@ async function createArtifactsPreparedSourceRepository(input: {
       expiresAt: tokenResult.expiresAt,
       scopes: ["clone", "pull", "push"],
     },
-    // Binding-backed repositories rely on real Artifacts push events for builds.
-    requiresPushEventWiring: true,
   };
 }
-
-// Repo-level `artifacts.repo:pushed` queue wiring is intentionally sequenced by
-// ApplicationManager after these source coordinates are saved. See
-// ArtifactsManager composes the management-only Event Subscriptions adapter.
 
 // Forks the platform-owned golden template repository into the per-app repo and
 // returns the fork result plus the lineage to persist (ADR-0004). The golden
@@ -290,11 +273,8 @@ async function readGoldenBaselineCommitSha(
   }
 }
 
-// SHIM(artifacts-test-double): deterministic placeholder used only when tests or
-// in-process smoke checks intentionally omit the ARTIFACTS binding.
-function createLocalPreparedSourceRepository(
-  appRecord: App,
-): PreparedSourceRepository {
+// Deterministic placeholder used only when the ARTIFACTS binding is absent (Node tests).
+function createLocalPreparedSourceRepository(appRecord: App): PreparedSourceRepository {
   const templateVersion = templateVersions.find(
     (candidate) => candidate.id === appRecord.templateVersionId,
   );
@@ -302,13 +282,9 @@ function createLocalPreparedSourceRepository(
     artifactsNamespace,
     repositoryName: createSourceRepositoryName(appRecord),
     deployBranch,
-    gitRemoteUrl: createLocalGitRemoteUrl(
-      createSourceRepositoryName(appRecord),
-    ),
+    gitRemoteUrl: createLocalGitRemoteUrl(createSourceRepositoryName(appRecord)),
     lineage: {
-      templateRepositoryName: goldenTemplateRepositoryName(
-        appRecord.templateId,
-      ),
+      templateRepositoryName: goldenTemplateRepositoryName(appRecord.templateId),
       ...(templateVersion !== undefined
         ? { baselineCommitSha: templateVersion.baselineCommitSha }
         : {}),
@@ -323,13 +299,10 @@ function createLocalPreparedSourceRepository(
       expiresAt: new Date(Date.now() + tokenTtlSeconds * 1000).toISOString(),
       scopes: ["clone", "pull", "push"],
     },
-    // Local placeholders use the dev-only simulated push path in tests and smoke.
-    requiresPushEventWiring: false,
   };
 }
 
-// SHIM(artifacts-test-double): local/test credential for already-prepared
-// placeholder repos.
+// Local test credential for already-prepared placeholder repos.
 function createLocalMintedSourceRepositoryCredential(
   sourceRepository: SourceRepository,
   appId: string,
@@ -362,9 +335,7 @@ function readStringProperty(value: unknown, propertyName: string): string | unde
   }
 
   const propertyValue = value[propertyName];
-  return typeof propertyValue === "string" && propertyValue.length > 0
-    ? propertyValue
-    : undefined;
+  return typeof propertyValue === "string" && propertyValue.length > 0 ? propertyValue : undefined;
 }
 
 function createLocalGitRemoteUrl(repositoryName: string): string {

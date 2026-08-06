@@ -1,6 +1,7 @@
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+
 import {
   getDeploymentValues,
   isConfirmedMissingResource,
@@ -68,7 +69,9 @@ async function prepare(applyResources: boolean): Promise<void> {
   }
 
   if (!applyResources) {
-    console.log("\nCustomize the ignored Wrangler configs, then rerun with --apply to create missing shared resources.");
+    console.log(
+      "\nCustomize the ignored Wrangler configs, then rerun with --apply to create missing shared resources.",
+    );
     return;
   }
 
@@ -79,21 +82,23 @@ async function prepare(applyResources: boolean): Promise<void> {
 
   const identity = runWrangler(["whoami", "--account", values.accountId, "--json"], environment);
   if (identity.status !== 0) {
-    throw new Error("Wrangler identity cannot access the configured account; no resources were created");
+    throw new Error(
+      "Wrangler identity cannot access the configured account; no resources were created",
+    );
   }
 
   ensureResource(
-    "R2 bucket",
+    "R2 artifact bucket",
     "r2-bucket",
     ["r2", "bucket", "info", values.r2BucketName, "--json"],
     ["r2", "bucket", "create", values.r2BucketName],
     environment,
   );
   ensureResource(
-    "Artifacts push queue",
-    "queue",
-    ["queues", "info", values.queueName],
-    ["queues", "create", values.queueName],
+    "R2 CI backup bucket",
+    "r2-bucket",
+    ["r2", "bucket", "info", values.backupR2BucketName, "--json"],
+    ["r2", "bucket", "create", values.backupR2BucketName],
     environment,
   );
   ensureResource(
@@ -104,7 +109,9 @@ async function prepare(applyResources: boolean): Promise<void> {
     environment,
   );
 
-  console.log("\nShared Cloudflare resources are ready. Set the required Worker secrets before running deployment:check.");
+  console.log(
+    "\nShared Cloudflare resources are ready. Set the required Worker secrets before running deployment:check.",
+  );
 }
 
 async function check(localOnly: boolean): Promise<void> {
@@ -125,8 +132,16 @@ async function check(localOnly: boolean): Promise<void> {
       ["whoami", "--account", values.accountId, "--json"],
       environment,
     ),
-    commandCheck("R2 artifact bucket exists", ["r2", "bucket", "info", values.r2BucketName, "--json"], environment),
-    commandCheck("Artifacts push queue exists", ["queues", "info", values.queueName], environment),
+    commandCheck(
+      "R2 artifact bucket exists",
+      ["r2", "bucket", "info", values.r2BucketName, "--json"],
+      environment,
+    ),
+    commandCheck(
+      "R2 CI backup bucket exists",
+      ["r2", "bucket", "info", values.backupR2BucketName, "--json"],
+      environment,
+    ),
     commandCheck(
       "WFP dispatch namespace exists",
       ["dispatch-namespace", "get", values.dispatchNamespace],
@@ -136,6 +151,18 @@ async function check(localOnly: boolean): Promise<void> {
       "control-plane secret is configured",
       path.join(repoRoot, "apps/control-plane/wrangler.jsonc"),
       "CONTROL_PLANE_API_TOKEN",
+      environment,
+    ),
+    secretCheck(
+      "CI backup R2 access key is configured",
+      path.join(repoRoot, "apps/control-plane/wrangler.jsonc"),
+      "R2_ACCESS_KEY_ID",
+      environment,
+    ),
+    secretCheck(
+      "CI backup R2 secret key is configured",
+      path.join(repoRoot, "apps/control-plane/wrangler.jsonc"),
+      "R2_SECRET_ACCESS_KEY",
       environment,
     ),
     secretCheck(
@@ -185,11 +212,19 @@ async function verify(runSmoke: boolean, approve: boolean): Promise<void> {
   assertValid(endpointResults);
 
   if (!runSmoke) {
-    console.log("\nEndpoint verification passed. Add --smoke to run the real Artifacts event path.");
+    console.log(
+      "\nEndpoint verification passed. Add --smoke to run the real Artifacts event path.",
+    );
     return;
   }
 
-  const smokeArgs = ["run", "live:artifacts-event", "--", "--control-plane-url", values.controlPlaneOrigin];
+  const smokeArgs = [
+    "run",
+    "live:artifacts-event",
+    "--",
+    "--control-plane-url",
+    values.controlPlaneOrigin,
+  ];
   if (approve) {
     smokeArgs.push("--approve");
   }
@@ -224,7 +259,11 @@ function ensureResource(
   }
 }
 
-function commandCheck(message: string, args: string[], environment: NodeJS.ProcessEnv): ValidationResult {
+function commandCheck(
+  message: string,
+  args: string[],
+  environment: NodeJS.ProcessEnv,
+): ValidationResult {
   const commandResult = runWrangler(args, environment);
   return { status: commandResult.status === 0 ? "pass" : "fail", message };
 }
@@ -235,7 +274,10 @@ function secretCheck(
   secretName: string,
   environment: NodeJS.ProcessEnv,
 ): ValidationResult {
-  const commandResult = runWrangler(["secret", "list", "--config", configPath, "--format", "json"], environment);
+  const commandResult = runWrangler(
+    ["secret", "list", "--config", configPath, "--format", "json"],
+    environment,
+  );
 
   if (commandResult.status !== 0) {
     return { status: "fail", message };
@@ -243,14 +285,19 @@ function secretCheck(
 
   try {
     const secrets: unknown = JSON.parse(commandResult.stdout);
-    const exists = Array.isArray(secrets) && secrets.some((secret) => isNamedSecret(secret, secretName));
+    const exists =
+      Array.isArray(secrets) && secrets.some((secret) => isNamedSecret(secret, secretName));
     return { status: exists ? "pass" : "fail", message };
   } catch {
     return { status: "fail", message: `${message}; Wrangler returned invalid JSON` };
   }
 }
 
-function runWrangler(args: string[], environment: NodeJS.ProcessEnv, inheritOutput = false): CommandResult {
+function runWrangler(
+  args: string[],
+  environment: NodeJS.ProcessEnv,
+  inheritOutput = false,
+): CommandResult {
   return run(
     "pnpm",
     ["--filter", "@gda/control-plane", "exec", "wrangler", ...args],
@@ -284,7 +331,9 @@ function printResults(results: ValidationResult[]): void {
 }
 
 function assertValid(results: ValidationResult[]): void {
-  const failureCount = results.filter((validationResult) => validationResult.status === "fail").length;
+  const failureCount = results.filter(
+    (validationResult) => validationResult.status === "fail",
+  ).length;
   if (failureCount > 0) {
     throw new Error(`${failureCount} deployment check${failureCount === 1 ? "" : "s"} failed`);
   }
@@ -298,7 +347,9 @@ function assertOnlyOptions(args: string[], allowed: string[]): void {
 }
 
 function isNamedSecret(value: unknown, secretName: string): boolean {
-  return typeof value === "object" && value !== null && "name" in value && value.name === secretName;
+  return (
+    typeof value === "object" && value !== null && "name" in value && value.name === secretName
+  );
 }
 
 function usage(): void {

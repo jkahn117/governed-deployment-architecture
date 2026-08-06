@@ -4,7 +4,6 @@ import type { ControlPlaneRepository } from "../../platforms/repository/reposito
 export const archiveCleanupStageNames = [
   "purge-route-cache",
   "cancel-builds",
-  "delete-push-subscription",
   "delete-user-script",
   "delete-source-repository",
   "deprovision-capabilities",
@@ -12,7 +11,7 @@ export const archiveCleanupStageNames = [
 ] as const;
 
 /** One durable archive cleanup checkpoint. */
-export type ArchiveCleanupStageName = typeof archiveCleanupStageNames[number];
+export type ArchiveCleanupStageName = (typeof archiveCleanupStageNames)[number];
 
 /** Idempotent side effect associated with a cleanup checkpoint. */
 export type ArchiveCleanupStage = {

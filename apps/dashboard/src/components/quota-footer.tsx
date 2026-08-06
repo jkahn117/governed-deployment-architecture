@@ -17,18 +17,10 @@
  * shadcn without a separate provider wrapper.
  */
 
-import type {
-  GetTenantAiUsageMetricsResponse,
-  GetTenantQuotaUsageResponse,
-} from "@gda/contracts";
+import type { GetTenantAiUsageMetricsResponse, GetTenantQuotaUsageResponse } from "@gda/contracts";
 import { Gauge, Sparkles } from "lucide-react";
 
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -125,7 +117,7 @@ function QuotaBadge({ label, used, limit, detail }: QuotaBadgeProps) {
 }
 
 /**
- * AI usage badge — shows total tokens in the current 24h window.
+ * AI usage badge — shows input/output tokens in the current 24h window.
  * Unlike quota badges, this has no hard limit, so there is no threshold
  * coloring. Tooltip breaks down input vs. output tokens and request count.
  */
@@ -143,14 +135,14 @@ function AiUsageBadge({ aiUsage }: AiUsageBadgeProps) {
         >
           <Sparkles className="size-3 shrink-0" />
           Tokens
-          <span className="opacity-70">{formatTokens(summary.totalTokens)}</span>
+          <span className="opacity-70">
+            {formatTokens(summary.inputTokens)} / {formatTokens(summary.outputTokens)}
+          </span>
         </span>
       </TooltipTrigger>
       <TooltipContent side="top" className="max-w-xs text-xs">
         <p className="font-semibold">AI Usage ({windowLabel})</p>
-        <p className="text-muted-foreground">
-          {summary.requests.toLocaleString()} requests
-        </p>
+        <p className="text-muted-foreground">{summary.requests.toLocaleString()} requests</p>
         <p className="text-muted-foreground">
           {formatTokens(summary.inputTokens)} in · {formatTokens(summary.outputTokens)} out ·{" "}
           {formatTokens(summary.totalTokens)} total
@@ -186,9 +178,7 @@ export function QuotaFooter({ quotaUsage, aiUsage }: QuotaFooterProps) {
 
           {quotaUsage === undefined ? (
             // Graceful fallback: quota data unavailable (control-plane error).
-            <span className="text-muted-foreground text-xs">
-              Quota data unavailable
-            </span>
+            <span className="text-muted-foreground text-xs">Quota data unavailable</span>
           ) : (
             <>
               <QuotaBadge

@@ -35,5 +35,5 @@ Owns tenant app lifecycle and app-facing control-plane operations.
 
 - Canonical build execution; see `../builds/`.
 - Deploy adapters; see `../platforms/deploy/`.
-- Canonical build runtime classes; see `../platforms/build-runner/`.
+- Canonical CI and retained-review adapters; see `../platforms/ci/`.
 - Shared store Durable Object; see `../platforms/repository/control-plane-store-object.ts`.

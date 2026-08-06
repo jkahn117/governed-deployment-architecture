@@ -58,7 +58,7 @@ is the right production shape; path-based routing is used here solely to avoid
 a zone dependency.
 
 **Note on the preview-URL divergence.** A parallel session implemented Sandbox
-*preview* URLs using a configurable wildcard subdomain
+_preview_ URLs using a configurable wildcard subdomain
 (`SANDBOX_PREVIEW_HOSTNAME`). That is a different surface (transient build
 previews, not deployed apps) and does not override this decision. The Deploy
 module follows the path-based shape above; reconciling preview and deploy onto

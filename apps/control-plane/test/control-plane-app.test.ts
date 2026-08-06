@@ -1,24 +1,29 @@
-import { describe, expect, it, vi } from "vitest";
+import { createArtifactIdentity, createSourceIdentity } from "@gda/build-lifecycle";
 import {
   type BuildAttempt,
   type BuildProgressEvent,
   type BuildSession,
   type ArtifactsRepoPushedEvent,
-  type MockArtifactsPushEvent,
   type WfpDeployedConfig,
   approveBuildResponseSchema,
   archiveAppResponseSchema,
   createAppResponseSchema,
-  enqueueMockArtifactsPushResponseSchema,
   findBuildAttemptBySourceResponseSchema,
   getAppDeploymentInstructionsResponseSchema,
-  getBuildSessionSnapshotResponseSchema,
   getCurrentBuildForAppResponseSchema,
   listAppsResponseSchema,
   listAppVersionsResponseSchema,
   prepareSourceRepositoryResponseSchema,
-  simulateSourcePushResponseSchema,
 } from "@gda/contracts";
+import {
+  staticAppStarterTemplateId,
+  staticAppStarterTemplateVersionId,
+  workerAppStarterTemplateId,
+  workerAppStarterTemplateVersionId,
+} from "@gda/template-registry";
+import { describe, expect, it } from "vitest";
+
+import { createControlPlaneApp } from "../src/api/app.js";
 import {
   APP_ROUTE_CACHE_CONTROL,
   createAppRouteCacheTag,
@@ -26,35 +31,26 @@ import {
   resolveAppRouteFetch,
 } from "../src/apps/app-directory.js";
 import {
-  createArtifactIdentity,
-  createSourceIdentity,
-  type CanonicalBuildWorkflowPayload,
-} from "@gda/build-lifecycle";
-import {
-  staticAppStarterTemplateId,
-  staticAppStarterTemplateVersionId,
-  workerAppStarterTemplateId,
-  workerAppStarterTemplateVersionId,
-} from "@gda/template-registry";
-import { createControlPlaneApp } from "../src/api/app.js";
-import {
-  type ControlPlaneRepository,
-  createInMemoryControlPlaneRepository,
-} from "../src/platforms/repository/repository.js";
-import type { BuildRunner } from "../src/platforms/build-runner/build-runner.js";
-import { createStubBuildRunner } from "../src/platforms/build-runner/stub-build-runner.js";
-import { createStubDeployer } from "../src/platforms/deploy/stub-deployer.js";
+  evaluateCiSourcePolicyStep,
+  prepareCiBuildStep,
+  runStoreArtifactBytesStep,
+  runValidateArtifactContractStep,
+} from "../src/builds/build-phase.js";
+import { acceptDirectArtifactsPush } from "../src/builds/direct-artifacts-push.js";
+import { executePromotion } from "../src/builds/promotion-phase.js";
+import { finishFailedBuild } from "../src/builds/terminal-failure.js";
+import type { ExecuteBuildInput, ExecuteBuildResult } from "../src/builds/types.js";
+import { compose } from "../src/compose.js";
 import {
   type ArtifactStore,
   createInMemoryArtifactStore,
 } from "../src/platforms/artifact-store.js";
-import { executeBuild } from "../src/builds/build-phase.js";
-import { resolveArtifactsManager } from "../src/platforms/artifacts/artifacts-manager.js";
-import { executePromotion } from "../src/builds/promotion-phase.js";
-import { finishFailedBuild } from "../src/builds/terminal-failure.js";
+import { createStubReviewSandboxManager } from "../src/platforms/ci/review-sandbox-manager.js";
 import type { Deployer, DeployerForTarget } from "../src/platforms/deploy/deployer.js";
-import { handleArtifactsPushQueueBatch } from "../src/builds/artifacts-push-queue.js";
-import { compose } from "../src/compose.js";
+import {
+  type ControlPlaneRepository,
+  createInMemoryControlPlaneRepository,
+} from "../src/platforms/repository/repository.js";
 
 // These tests run without WFP config, so every deploy target resolves to the
 // same deployer. Which adapter a target selects is covered by
@@ -62,21 +58,11 @@ import { compose } from "../src/compose.js";
 function alwaysDeployWith(deployer: Deployer): DeployerForTarget {
   return async () => deployer;
 }
-import { createStubAppCapabilities } from "../src/platforms/app-capabilities.js";
-
-type TestWorkflowCreate = {
-  id: string | undefined;
-  params: CanonicalBuildWorkflowPayload | undefined;
-};
+import { createStubAppCapabilities } from "./support/app-capabilities.js";
 
 type TestControlPlaneEnv = {
   ENABLE_DEV_IDENTITY: "true";
-  CANONICAL_BUILD_WORKFLOW: {
-    created: TestWorkflowCreate[];
-    create(options?: {
-      id?: string;
-      params?: CanonicalBuildWorkflowPayload;
-    }): Promise<{ id: string }>;
+  CI_WORKFLOW: {
     get(instanceId: string): Promise<{
       sendEvent(event: unknown): Promise<void>;
       status(): Promise<{ status: string }>;
@@ -94,15 +80,14 @@ type TestControlPlaneEnv = {
   BUILD_SESSIONS: {
     getByName(name: string): TestBuildSessionObject;
   };
-  ARTIFACTS_PUSH_QUEUE: {
-    sent: MockArtifactsPushEvent[];
-    send(message: MockArtifactsPushEvent): Promise<void>;
-  };
   ARTIFACTS?: {
     get(repositoryName: string): Promise<{
       remote: string;
       defaultBranch: string;
-      createToken(scope: "read" | "write", ttlSeconds: number): Promise<{
+      createToken(
+        scope: "read" | "write",
+        ttlSeconds: number,
+      ): Promise<{
         id: string;
         plaintext: string;
         scope: "read" | "write";
@@ -110,19 +95,17 @@ type TestControlPlaneEnv = {
       }>;
     }>;
   };
-  ENABLE_MOCK_ARTIFACTS_PUSH: "true";
   ARTIFACT_STORE: ArtifactStore;
-  APP_DIRECTORY: {
-    purgedSlugs: string[];
-    purgeAppRoute(slug: string): Promise<void>;
-  };
   // Optional URL origins; unset by default so handlers exercise the `.local`
   // fallbacks. Individual tests set these to assert environment-correct URLs.
   APP_ROUTER_BASE_URL?: string;
   DASHBOARD_BASE_URL?: string;
 };
 
-const testEnvsByControlPlane = new WeakMap<ReturnType<typeof createControlPlaneApp>, TestControlPlaneEnv>();
+const testEnvsByControlPlane = new WeakMap<
+  ReturnType<typeof createControlPlaneApp>,
+  TestControlPlaneEnv
+>();
 const testRepositoriesByControlPlane = new WeakMap<
   ReturnType<typeof createControlPlaneApp>,
   ControlPlaneRepository
@@ -276,14 +259,18 @@ describe("control-plane API", () => {
   it("returns no router resolution for unknown or invalid app slugs", async () => {
     const controlPlane = createTestControlPlaneApp();
 
-    await expect(resolveAppRoute({
-      repository: readTestRepository(controlPlane),
-      slug: "missing-app",
-    })).resolves.toEqual({ status: "not-found", reason: "app-not-found" });
-    await expect(resolveAppRoute({
-      repository: readTestRepository(controlPlane),
-      slug: "Invalid_App",
-    })).resolves.toEqual({ status: "not-found", reason: "app-not-found" });
+    await expect(
+      resolveAppRoute({
+        repository: readTestRepository(controlPlane),
+        slug: "missing-app",
+      }),
+    ).resolves.toEqual({ status: "not-found", reason: "app-not-found" });
+    await expect(
+      resolveAppRoute({
+        repository: readTestRepository(controlPlane),
+        slug: "Invalid_App",
+      }),
+    ).resolves.toEqual({ status: "not-found", reason: "app-not-found" });
 
     const fetchResponse = await resolveAppRouteFetch({
       repository: readTestRepository(controlPlane),
@@ -333,13 +320,9 @@ describe("control-plane API", () => {
     const createResponse = await createTestApp(controlPlane);
     const createBody = createAppResponseSchema.parse(await createResponse.json());
 
-    const response = await postJson(
-      controlPlane,
-      "/operations/getAppDeploymentInstructions",
-      {
-        appId: createBody.app.id,
-      },
-    );
+    const response = await postJson(controlPlane, "/operations/getAppDeploymentInstructions", {
+      appId: createBody.app.id,
+    });
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toMatchObject({
@@ -364,11 +347,9 @@ describe("control-plane API", () => {
     const createResponse = await createTestApp(controlPlane);
     const createBody = createAppResponseSchema.parse(await createResponse.json());
 
-    const response = await postJson(
-      controlPlane,
-      "/operations/getAppDeploymentInstructions",
-      { appId: createBody.app.id },
-    );
+    const response = await postJson(controlPlane, "/operations/getAppDeploymentInstructions", {
+      appId: createBody.app.id,
+    });
 
     expect(response.status).toBe(200);
     const body = getAppDeploymentInstructionsResponseSchema.parse(await response.json());
@@ -456,176 +437,15 @@ describe("control-plane API", () => {
     const controlPlane = createTestControlPlaneApp();
     const createBody = await createPreparedTestApp(controlPlane);
 
-    const response = await postJson(
-      controlPlane,
-      "/operations/findBuildAttemptBySource",
-      {
-        appId: createBody.app.id,
-        deployBranch: "main",
-        commitSha: "1111111111111111111111111111111111111111",
-      },
-    );
+    const response = await postJson(controlPlane, "/operations/findBuildAttemptBySource", {
+      appId: createBody.app.id,
+      deployBranch: "main",
+      commitSha: "1111111111111111111111111111111111111111",
+    });
     const body = findBuildAttemptBySourceResponseSchema.parse(await response.json());
 
     expect(response.status).toBe(200);
     expect(body).toEqual({ buildEvents: [] });
-  });
-
-  it("accepts a deploy-branch push and runs the build through production deployment", async () => {
-    const controlPlane = createTestControlPlaneApp();
-    const createBody = await createPreparedTestApp(controlPlane);
-    const correlationId = "stage1-correlation-00000001";
-
-    const response = await postJson(controlPlane, "/operations/simulateSourcePush", {
-      appId: createBody.app.id,
-      pushedRef: "refs/heads/main",
-      commitSha: "1111111111111111111111111111111111111111",
-      changedPaths: ["app/page.tsx"],
-      sourceRepositorySizeBytes: 1024,
-    }, defaultTestIdentity, { "x-correlation-id": correlationId });
-    const body = simulateSourcePushResponseSchema.parse(await response.json());
-
-    // The push is asynchronous: it acknowledges the queued build after the
-    // synchronous source-change policy gate, then hands off to the Workflow.
-    expect(response.status).toBe(202);
-    expect(body).toMatchObject({
-      status: "pending",
-      buildAttempt: {
-        appId: createBody.app.id,
-        tenantId: "tenant-1",
-        status: "queued",
-        workflowInstanceId: `canonical-build-${createBody.app.id}-1111111111111111111111111111111111111111`,
-        buildSessionId: body.buildSession.id,
-        sourceIdentity: {
-          ref: "refs/heads/main",
-          commitSha: "1111111111111111111111111111111111111111",
-          deployBranch: "main",
-        },
-      },
-      buildSession: {
-        buildAttemptId: body.buildAttempt.id,
-        status: "open",
-      },
-      sourceChangePolicyDecision: {
-        operation: "simulateSourcePush.sourceChange",
-        decision: "allow",
-      },
-    });
-    expect(body.buildSession.websocketUrl).toBeUndefined();
-    expect(body.buildEvents.map((buildEvent) => ({
-      sequence: buildEvent.sequence,
-      stage: buildEvent.stage,
-      status: buildEvent.status,
-    }))).toEqual([
-      { sequence: 0, stage: "queue-build", status: "completed" },
-    ]);
-
-    const testEnv = readTestEnv(controlPlane);
-
-    expect(testEnv.CANONICAL_BUILD_WORKFLOW.created).toMatchObject([
-      {
-        id: body.buildAttempt.workflowInstanceId,
-        params: {
-          appId: createBody.app.id,
-          tenantId: "tenant-1",
-          actorId: "actor-1",
-          diagnostics: { correlationId },
-          buildAttemptId: body.buildAttempt.id,
-          buildSessionId: body.buildSession.id,
-          sourceIdentity: {
-            commitSha: "1111111111111111111111111111111111111111",
-          },
-        },
-      },
-    ]);
-
-    // The (simulated) Workflow has run by now, so the deployment is observable.
-    const instructionsResponse = await postJson(
-      controlPlane,
-      "/operations/getAppDeploymentInstructions",
-      {
-        appId: createBody.app.id,
-      },
-    );
-
-    expect(instructionsResponse.status).toBe(200);
-    await expect(instructionsResponse.json()).resolves.toMatchObject({
-      latestDeployment: {
-        appId: createBody.app.id,
-        status: "active",
-        target: "production",
-        url: "https://demo-app.apps.gda.local/",
-      },
-      needsSourceRepositoryPreparation: false,
-    });
-    expect(testEnv.APP_DIRECTORY.purgedSlugs).toEqual(["demo-app"]);
-
-    // Clients poll for the terminal build state and the full progress event log.
-    const buildLookupResponse = await postJson(
-      controlPlane,
-      "/operations/findBuildAttemptBySource",
-      {
-        appId: createBody.app.id,
-        deployBranch: "main",
-        commitSha: "1111111111111111111111111111111111111111",
-      },
-    );
-    const buildLookupBody = findBuildAttemptBySourceResponseSchema.parse(
-      await buildLookupResponse.json(),
-    );
-
-    expect(buildLookupResponse.status).toBe(200);
-    expect(buildLookupBody).toMatchObject({
-      buildAttempt: {
-        id: body.buildAttempt.id,
-        status: "succeeded",
-      },
-      buildSession: {
-        id: body.buildSession.id,
-        status: "closed",
-      },
-    });
-    expect(buildLookupBody.buildEvents.map((buildEvent) => ({
-      sequence: buildEvent.sequence,
-      stage: buildEvent.stage,
-      status: buildEvent.status,
-    }))).toEqual([
-      { sequence: 0, stage: "queue-build", status: "completed" },
-      { sequence: 1, stage: "start-build", status: "running" },
-      { sequence: 2, stage: "checkout-source", status: "running" },
-      { sequence: 3, stage: "checkout-source", status: "completed" },
-      { sequence: 4, stage: "validate-template", status: "running" },
-      { sequence: 5, stage: "validate-template", status: "completed" },
-      { sequence: 6, stage: "install-dependencies", status: "running" },
-      { sequence: 7, stage: "install-dependencies", status: "completed" },
-      { sequence: 8, stage: "run-build", status: "running" },
-      { sequence: 9, stage: "run-build", status: "completed" },
-      { sequence: 10, stage: "publish-artifact", status: "running" },
-      { sequence: 11, stage: "publish-artifact", status: "completed" },
-      // serve-preview + preview-ready: new events from the approval gate flow.
-      { sequence: 12, stage: "serve-preview", status: "running" },
-      { sequence: 13, stage: "serve-preview", status: "completed" },
-      { sequence: 14, stage: "preview-ready", status: "completed" },
-      { sequence: 15, stage: "promote-production", status: "completed" },
-    ]);
-
-    const snapshotResponse = await postJson(
-      controlPlane,
-      "/operations/getBuildSessionSnapshot",
-      {
-        buildAttemptId: body.buildAttempt.id,
-      },
-    );
-    const snapshotBody = getBuildSessionSnapshotResponseSchema.parse(await snapshotResponse.json());
-
-    expect(snapshotResponse.status).toBe(200);
-    // getBuildSessionSnapshot now also returns the buildAttempt so callers get
-    // previewUrl and status in one round-trip.
-    expect(snapshotBody).toMatchObject({
-      buildAttempt: { id: body.buildAttempt.id, status: "succeeded" },
-      buildSession: buildLookupBody.buildSession,
-      buildEvents: buildLookupBody.buildEvents,
-    });
   });
 
   it("finds the current build for an app by app id, returning the newest attempt", async () => {
@@ -714,211 +534,7 @@ describe("control-plane API", () => {
     expect(body).toEqual({ buildEvents: [] });
   });
 
-  it("deduplicates repeated source pushes by app and commit", async () => {
-    const controlPlane = createTestControlPlaneApp();
-    const createBody = await createPreparedTestApp(controlPlane);
-    const pushBody = {
-      appId: createBody.app.id,
-      pushedRef: "refs/heads/main",
-      commitSha: "1111111111111111111111111111111111111111",
-      changedPaths: ["app/page.tsx"],
-      sourceRepositorySizeBytes: 1024,
-    };
-
-    const firstResponse = await postJson(controlPlane, "/operations/simulateSourcePush", pushBody);
-    const firstBody = simulateSourcePushResponseSchema.parse(await firstResponse.json());
-    const secondResponse = await postJson(controlPlane, "/operations/simulateSourcePush", pushBody);
-    const secondBody = simulateSourcePushResponseSchema.parse(await secondResponse.json());
-
-    expect(firstResponse.status).toBe(202);
-    expect(secondResponse.status).toBe(202);
-    expect(secondBody.buildAttempt.id).toBe(firstBody.buildAttempt.id);
-    expect(secondBody.buildSession.id).toBe(firstBody.buildSession.id);
-    expect(readTestEnv(controlPlane).CANONICAL_BUILD_WORKFLOW.created).toHaveLength(1);
-  });
-
-  it("persists the built artifact archive before promotion deploy reads it", async () => {
-    const controlPlane = createTestControlPlaneApp();
-    const createBody = await createPreparedTestApp(controlPlane);
-
-    const response = await postJson(controlPlane, "/operations/simulateSourcePush", {
-      appId: createBody.app.id,
-      pushedRef: "refs/heads/main",
-      commitSha: "2222222222222222222222222222222222222222",
-      changedPaths: ["app/page.tsx"],
-      sourceRepositorySizeBytes: 1024,
-    });
-    const body = simulateSourcePushResponseSchema.parse(await response.json());
-    const artifactStore = readTestEnv(controlPlane).ARTIFACT_STORE;
-
-    expect(response.status).toBe(202);
-    await expect(readTestRepository(controlPlane).getLatestDeploymentForApp(createBody.app.id))
-      .resolves.toMatchObject({ status: "active" });
-
-    const artifactIdentity = createArtifactIdentity({
-      sourceIdentity: body.buildAttempt.sourceIdentity,
-      templateId: staticAppStarterTemplateId,
-      templateVersionId: staticAppStarterTemplateVersionId,
-      manifestHash: `stub-manifest-${staticAppStarterTemplateVersionId}`,
-    });
-    const archive = await artifactStore.get({ appId: createBody.app.id, artifactIdentity });
-
-    expect(archive).toBeDefined();
-    expect(new TextDecoder().decode(archive?.bytes)).toContain(
-      `stub archive for ${body.buildAttempt.id}`,
-    );
-  });
-
-  it("provisions and binds worker-app capabilities when promoting a worker-app", async () => {
-    const controlPlane = createTestControlPlaneApp();
-    const createBody = await createPreparedWorkerApp(controlPlane);
-
-    // src/ is an editable path for the worker-app template, so the push is
-    // allowed and drives the full build -> promote -> deploy flow on the stub.
-    const response = await postJson(controlPlane, "/operations/simulateSourcePush", {
-      appId: createBody.app.id,
-      pushedRef: "refs/heads/main",
-      commitSha: "5555555555555555555555555555555555555555",
-      changedPaths: ["src/index.ts"],
-      sourceRepositorySizeBytes: 1024,
-    });
-
-    expect(response.status).toBe(202);
-
-    const repository = readTestRepository(controlPlane);
-
-    // The worker-app deploy succeeds on the stub deployer (assets-only stub
-    // serves both targets locally), proving the worker-app contract + seam.
-    await expect(repository.getLatestDeploymentForApp(createBody.app.id))
-      .resolves.toMatchObject({ status: "active" });
-
-    // The platform provisioned the app's declared template capabilities and
-    // persisted their resource refs so re-deploys reuse them.
-    const appRecord = await repository.getApp(createBody.app.id);
-    expect(appRecord?.capabilityGrants).toEqual([
-      expect.objectContaining({
-        capability: "d1",
-        resourceRef: `gda-${createBody.app.slug}`,
-        status: "enabled",
-      }),
-      expect.objectContaining({
-        capability: "ai",
-        resourceRef: createBody.app.id,
-        status: "enabled",
-      }),
-    ]);
-  });
-
-  it("grants no capabilities when promoting a static-app whose template declares none", async () => {
-    const controlPlane = createTestControlPlaneApp();
-    const createBody = await createPreparedTestApp(controlPlane);
-
-    const response = await postJson(controlPlane, "/operations/simulateSourcePush", {
-      appId: createBody.app.id,
-      pushedRef: "refs/heads/main",
-      commitSha: "7777777777777777777777777777777777777777",
-      changedPaths: ["app/page.tsx"],
-      sourceRepositorySizeBytes: 1024,
-    });
-
-    expect(response.status).toBe(202);
-
-    const repository = readTestRepository(controlPlane);
-    await expect(repository.getLatestDeploymentForApp(createBody.app.id))
-      .resolves.toMatchObject({ status: "active" });
-
-    // The static-app-starter template declares no capabilities (ADR-0005), so
-    // promotion must not provision or grant D1 even though the app is a
-    // worker-app-shaped deploy target (wfp-worker) — capability grants are
-    // driven off the declared capability list, not template kind.
-    const appRecord = await repository.getApp(createBody.app.id);
-    expect(appRecord?.capabilityGrants).toEqual([]);
-  });
-
-  it("queues a mock Artifacts push event and consumes it through the governed build path", async () => {
-    const controlPlane = createTestControlPlaneApp();
-    const createBody = await createPreparedTestApp(controlPlane);
-    const testEnv = readTestEnv(controlPlane);
-    const correlationId = "stage1-correlation-00000002";
-
-    const enqueueResponse = await postJson(controlPlane, "/operations/enqueueMockArtifactsPush", {
-      appId: createBody.app.id,
-      commitSha: "4444444444444444444444444444444444444444",
-      changedPaths: ["app/page.tsx"],
-      sourceRepositorySizeBytes: 2048,
-    }, defaultTestIdentity, { "x-request-id": correlationId });
-    const enqueueBody = enqueueMockArtifactsPushResponseSchema.parse(await enqueueResponse.json());
-
-    expect(enqueueResponse.status).toBe(202);
-    expect(enqueueBody).toMatchObject({
-      queued: true,
-      event: {
-        repositoryName: createBody.sourceRepository?.repositoryName,
-        pushedRef: "refs/heads/main",
-        commitSha: "4444444444444444444444444444444444444444",
-        diagnostics: { correlationId },
-      },
-    });
-    expect(testEnv.ARTIFACTS_PUSH_QUEUE.sent).toEqual([enqueueBody.event]);
-
-    await handleArtifactsPushQueueBatch({
-      repository: readTestRepository(controlPlane),
-      services: (await compose(testEnv))!,
-      messages: [{ body: testEnv.ARTIFACTS_PUSH_QUEUE.sent[0] }],
-    });
-
-    const buildLookupResponse = await postJson(
-      controlPlane,
-      "/operations/findBuildAttemptBySource",
-      {
-        appId: createBody.app.id,
-        deployBranch: "main",
-        commitSha: "4444444444444444444444444444444444444444",
-      },
-    );
-    const buildLookupBody = findBuildAttemptBySourceResponseSchema.parse(
-      await buildLookupResponse.json(),
-    );
-
-    expect(buildLookupResponse.status).toBe(200);
-    expect(buildLookupBody).toMatchObject({
-      buildAttempt: {
-        appId: createBody.app.id,
-        tenantId: "tenant-1",
-        workflowInstanceId: `canonical-build-${createBody.app.id}-4444444444444444444444444444444444444444`,
-      },
-      buildSession: {
-        status: "closed",
-      },
-    });
-    expect(buildLookupBody.buildEvents[0]).toMatchObject({
-      stage: "queue-build",
-      status: "completed",
-    });
-    expect(testEnv.CANONICAL_BUILD_WORKFLOW.created.at(-1)?.params?.diagnostics)
-      .toEqual({ correlationId });
-
-    const buildAttemptId = buildLookupBody.buildAttempt?.id;
-    expect(buildAttemptId).toBeDefined();
-
-    const snapshotResponse = await postJson(
-      controlPlane,
-      "/operations/getBuildSessionSnapshot",
-      {
-        buildAttemptId,
-      },
-    );
-    const snapshotBody = getBuildSessionSnapshotResponseSchema.parse(await snapshotResponse.json());
-
-    expect(snapshotResponse.status).toBe(200);
-    expect(snapshotBody).toMatchObject({
-      buildAttempt: { status: "succeeded" },
-      buildSession: buildLookupBody.buildSession,
-      buildEvents: buildLookupBody.buildEvents,
-    });
-  });
-
-  it("consumes a real Artifacts pushed event without changedPaths", async () => {
+  it("accepts a direct Artifacts pushed event without changedPaths", async () => {
     const controlPlane = createTestControlPlaneApp();
     const createBody = await createPreparedTestApp(controlPlane);
     const testEnv = readTestEnv(controlPlane);
@@ -944,22 +560,11 @@ describe("control-plane API", () => {
       metadata: { eventId: "event-real-pushed" },
     };
 
-    await handleArtifactsPushQueueBatch({
+    await acceptDirectArtifactsPush({
       repository,
       services: (await compose(testEnv))!,
-      messages: [{ body: event }],
-    });
-
-    expect(testEnv.CANONICAL_BUILD_WORKFLOW.created.at(-1)?.params).toMatchObject({
-      appId: createBody.app.id,
-      actorId: "actor-artifacts-queue",
-      beforeCommitSha: "1111111111111111111111111111111111111111",
-      diagnostics: { correlationId: expect.stringMatching(/^[A-Za-z0-9._:-]{8,128}$/) },
-      sourceIdentity: {
-        repositoryName: createBody.sourceRepository.repositoryName,
-        ref: "refs/heads/main",
-        commitSha: "2222222222222222222222222222222222222222",
-      },
+      event,
+      nativeWorkflowInstanceId: "native-direct-artifacts-push",
     });
 
     const buildLookupResponse = await postJson(
@@ -979,7 +584,7 @@ describe("control-plane API", () => {
     expect(buildLookupBody.buildAttempt).toMatchObject({
       appId: createBody.app.id,
       tenantId: "tenant-1",
-      workflowInstanceId: `canonical-build-${createBody.app.id}-2222222222222222222222222222222222222222`,
+      workflowInstanceId: "native-direct-artifacts-push",
     });
   });
 
@@ -1008,6 +613,16 @@ describe("control-plane API", () => {
       status: "running",
       workflowInstanceId: "canonical-build-no-preview-url",
       buildSessionId: "build_session_no_preview_url",
+      // Durable preview-ready: identity + window; previewUrl intentionally omitted.
+      artifactIdentity: {
+        artifactsNamespace: sourceRepository.artifactsNamespace,
+        repositoryName: sourceRepository.repositoryName ?? createBody.app.slug,
+        ref: "refs/heads/main",
+        commitSha: "5555555555555555555555555555555555555555",
+        manifestHash: "manifest-no-preview-url",
+        templateId: createBody.app.templateId,
+        templateVersionId: createBody.app.templateVersionId,
+      },
       previewExpiresAt: "2026-06-12T20:00:00.000Z",
       createdAt: now,
       startedAt: now,
@@ -1023,48 +638,6 @@ describe("control-plane API", () => {
       status: "approved",
       buildAttemptId: "build_attempt_no_preview_url",
     });
-  });
-
-  it("denies simulated pushes outside the editable template paths", async () => {
-    const controlPlane = createTestControlPlaneApp();
-    const createBody = await createPreparedTestApp(controlPlane);
-
-    const response = await postJson(controlPlane, "/operations/simulateSourcePush", {
-      appId: createBody.app.id,
-      pushedRef: "refs/heads/main",
-      commitSha: "2222222222222222222222222222222222222222",
-      changedPaths: ["package.json"],
-      sourceRepositorySizeBytes: 1024,
-    });
-
-    expect(response.status).toBe(403);
-    await expect(response.json()).resolves.toMatchObject({
-      error: {
-        message: "policy denied simulateSourcePush source change",
-        policyDecision: {
-          operation: "simulateSourcePush.sourceChange",
-          decision: "deny",
-          reasons: ["unsupported changed path: package.json"],
-        },
-      },
-    });
-  });
-
-  it("accepts simulated pushes that only touch shared documentation paths", async () => {
-    const controlPlane = createTestControlPlaneApp();
-    const createBody = await createPreparedTestApp(controlPlane);
-
-    // README.md is not in the static template's editablePaths, but it is in the
-    // shared always-editable documentation allowlist, so the push is accepted.
-    const response = await postJson(controlPlane, "/operations/simulateSourcePush", {
-      appId: createBody.app.id,
-      pushedRef: "refs/heads/main",
-      commitSha: "3333333333333333333333333333333333333333",
-      changedPaths: ["README.md", "docs/usage.md"],
-      sourceRepositorySizeBytes: 1024,
-    });
-
-    expect(response.status).toBe(202);
   });
 
   it("denies repository preparation across tenant boundaries", async () => {
@@ -1202,7 +775,7 @@ function createTestControlPlaneApp(): ReturnType<typeof createControlPlaneApp> {
   // handler and the simulated Workflow (run inside the env's create()) share it.
   const controlPlane = createControlPlaneApp(() => repository);
 
-  testEnvsByControlPlane.set(controlPlane, createTestControlPlaneEnv(repository));
+  testEnvsByControlPlane.set(controlPlane, createTestControlPlaneEnv());
   testRepositoriesByControlPlane.set(controlPlane, repository);
   return controlPlane;
 }
@@ -1263,11 +836,7 @@ describe("getAppConfig", () => {
           props: { appId: created.app.id },
         },
       ],
-      tags: [
-        "tenant:tenant-1",
-        `app_id:${created.app.id}`,
-        "app_name:test-app-1234abcd",
-      ],
+      tags: ["tenant:tenant-1", `app_id:${created.app.id}`, "app_name:test-app-1234abcd"],
     };
 
     await repository.saveDeployment({
@@ -1537,27 +1106,35 @@ describe("diffAppSource", () => {
       ["blob_readme_new", "# new\n"],
       ["blob_added", "added\n"],
     ]);
-    const trees = new Map<string, Array<{ name: string; mode: string; hash: string; type: string }>>([
-      ["tree_base", [
-        { name: "README.md", mode: "100644", hash: "blob_readme_old", type: "blob" },
-      ]],
-      ["tree_head", [
-        { name: "README.md", mode: "100644", hash: "blob_readme_new", type: "blob" },
-        { name: "src", mode: "040000", hash: "tree_src_head", type: "tree" },
-      ]],
-      ["tree_src_head", [
-        { name: "added.ts", mode: "100644", hash: "blob_added", type: "blob" },
-      ]],
+    const trees = new Map<
+      string,
+      Array<{ name: string; mode: string; hash: string; type: string }>
+    >([
+      ["tree_base", [{ name: "README.md", mode: "100644", hash: "blob_readme_old", type: "blob" }]],
+      [
+        "tree_head",
+        [
+          { name: "README.md", mode: "100644", hash: "blob_readme_new", type: "blob" },
+          { name: "src", mode: "040000", hash: "tree_src_head", type: "tree" },
+        ],
+      ],
+      ["tree_src_head", [{ name: "added.ts", mode: "100644", hash: "blob_added", type: "blob" }]],
     ]);
     const commits = new Map<string, { hash: string; treeHash: string }>([
-      ["dddddddddddddddddddddddddddddddddddddddd", {
-        hash: "dddddddddddddddddddddddddddddddddddddddd",
-        treeHash: "tree_base",
-      }],
-      ["eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", {
-        hash: "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
-        treeHash: "tree_head",
-      }],
+      [
+        "dddddddddddddddddddddddddddddddddddddddd",
+        {
+          hash: "dddddddddddddddddddddddddddddddddddddddd",
+          treeHash: "tree_base",
+        },
+      ],
+      [
+        "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        {
+          hash: "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          treeHash: "tree_head",
+        },
+      ],
     ]);
 
     testEnv.ARTIFACTS!.get = async (name: string) => {
@@ -1649,7 +1226,7 @@ describe("diffAppSource", () => {
       headAppVersionId: "version_e",
     });
     expect(response.status).toBe(200);
-    const body = await response.json() as {
+    const body = (await response.json()) as {
       filesChanged: number;
       files: Array<{ path: string; status: string; before?: string; after?: string }>;
     };
@@ -1672,7 +1249,9 @@ describe("diffAppSource", () => {
   });
 });
 
-async function createTestApp(controlPlane: ReturnType<typeof createControlPlaneApp>): Promise<Response> {
+async function createTestApp(
+  controlPlane: ReturnType<typeof createControlPlaneApp>,
+): Promise<Response> {
   return postJson(controlPlane, "/operations/createApp", {
     name: "Demo App",
     slug: "demo-app",
@@ -1738,16 +1317,20 @@ async function postJson(
   identity: TestIdentity = defaultTestIdentity,
   headers: Record<string, string> = {},
 ): Promise<Response> {
-  return controlPlane.request(path, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      "x-gda-tenant-id": identity.tenantId,
-      "x-gda-actor-id": identity.actorId,
-      ...headers,
+  return controlPlane.request(
+    path,
+    {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-gda-tenant-id": identity.tenantId,
+        "x-gda-actor-id": identity.actorId,
+        ...headers,
+      },
+      body: JSON.stringify(body),
     },
-    body: JSON.stringify(body),
-  }, testEnvsByControlPlane.get(controlPlane));
+    testEnvsByControlPlane.get(controlPlane),
+  );
 }
 
 // Most HTTP tests intentionally exercise the local source-repository shim. The
@@ -1791,11 +1374,8 @@ function readTestRepository(
   return repository;
 }
 
-function createTestControlPlaneEnv(repository: ControlPlaneRepository): TestControlPlaneEnv {
+function createTestControlPlaneEnv(): TestControlPlaneEnv {
   const buildSessions = new Map<string, TestBuildSessionObject>();
-  const created: TestWorkflowCreate[] = [];
-  const sent: MockArtifactsPushEvent[] = [];
-  const purgedSlugs: string[] = [];
   const artifactStore = createInMemoryArtifactStore();
   const archiveWorkflowsCreated: string[] = [];
   const archiveWorkflowsRestarted: string[] = [];
@@ -1814,56 +1394,13 @@ function createTestControlPlaneEnv(repository: ControlPlaneRepository): TestCont
 
   const testEnv: TestControlPlaneEnv = {
     ENABLE_DEV_IDENTITY: "true",
-    CANONICAL_BUILD_WORKFLOW: {
-      created,
-      async create(options) {
-        created.push({
-          id: options?.id,
-          params: options?.params,
-        });
-
-        const params = options?.params;
-        const instanceId = options?.id ?? "workflow-test-instance";
-
-        // Simulate the canonical-build Workflow running in its own isolate: the
-        // real Workflow body is executeCanonicalBuild, so the test double runs it
-        // against the same in-memory repository, the build-session double, and the
-        // deterministic stub runner. This lets the Node suite verify the async
-        // end state without the Workers runtime.
-        if (params !== undefined) {
-          const runner = createStubBuildRunner();
-          const deployer = createStubDeployer(artifactStore);
-          const payload = { ...params, workflowInstanceId: instanceId };
-          const buildSession = getBuildSession(params.buildAttemptId);
-          // Simulate the Workflow: auto-approve (no real waitForEvent in test mode).
-          const artifactsManager = resolveArtifactsManager(testEnv.ARTIFACTS);
-          const buildResult = await executeBuild({
-            repository,
-            buildSession,
-            runner,
-            artifactStore,
-            ...(artifactsManager !== undefined ? { artifactsManager } : {}),
-            payload,
-          });
-          if (buildResult.status === "preview-ready") {
-            await executePromotion({
-              repository,
-              buildSession,
-              runner,
-              deployerForTarget: alwaysDeployWith(deployer),
-              appRouteCacheInvalidator: testEnv.APP_DIRECTORY,
-              payload,
-              buildResult,
-            });
-          }
-        }
-
-        return { id: instanceId };
-      },
-      async get(_instanceId: string) {
+    CI_WORKFLOW: {
+      async get(_instanceId) {
         return {
           async sendEvent(_event: unknown) {},
-          async status() { return { status: "running" }; },
+          async status() {
+            return { status: "running" };
+          },
         };
       },
     },
@@ -1876,20 +1413,18 @@ function createTestControlPlaneEnv(repository: ControlPlaneRepository): TestCont
       },
       async get(instanceId) {
         return {
-          async status() { return { status: "running" }; },
-          async restart() { archiveWorkflowsRestarted.push(instanceId); },
+          async status() {
+            return { status: "running" };
+          },
+          async restart() {
+            archiveWorkflowsRestarted.push(instanceId);
+          },
         };
       },
     },
     BUILD_SESSIONS: {
       getByName(name) {
         return getBuildSession(name);
-      },
-    },
-    ARTIFACTS_PUSH_QUEUE: {
-      sent,
-      async send(message) {
-        sent.push(message);
       },
     },
     ARTIFACTS: {
@@ -1909,14 +1444,7 @@ function createTestControlPlaneEnv(repository: ControlPlaneRepository): TestCont
         };
       },
     },
-    ENABLE_MOCK_ARTIFACTS_PUSH: "true",
     ARTIFACT_STORE: artifactStore,
-    APP_DIRECTORY: {
-      purgedSlugs,
-      async purgeAppRoute(slug) {
-        purgedSlugs.push(slug);
-      },
-    },
   };
 
   return testEnv;
@@ -1958,93 +1486,6 @@ class TestBuildSessionObject {
 // reported terminal state with a debuggable message and a failure event, and a
 // failed deploy must record its reason on the durable Deployment.
 describe("control-plane build failure elevation", () => {
-  it("replays preview-ready build state when a Workflow build step retries", async () => {
-    const controlPlane = createTestControlPlaneApp();
-    const createBody = await createPreparedTestApp(controlPlane);
-    const repository = readTestRepository(controlPlane);
-    const artifactStore = readTestEnv(controlPlane).ARTIFACT_STORE;
-
-    if (createBody.sourceRepository === undefined) {
-      throw new Error("prepared test app is missing its source repository");
-    }
-
-    const sourceIdentity = createSourceIdentity({
-      sourceRepository: createBody.sourceRepository,
-      pushedRef: "refs/heads/main",
-      commitSha: "7777777777777777777777777777777777777777",
-    });
-    const payload = {
-      appId: createBody.app.id,
-      tenantId: "tenant-1",
-      actorId: "actor-1",
-      sourceIdentity,
-      beforeCommitSha: "6666666666666666666666666666666666666666",
-      buildAttemptId: "build-attempt-retry-preview-ready",
-      buildSessionId: "build-session-retry-preview-ready",
-      sessionExpiresAt: "2026-06-12T20:00:00.000Z",
-      now: "2026-06-12T19:00:00.000Z",
-      workflowInstanceId: "workflow-retry-preview-ready",
-    };
-
-    const artifactsManager = resolveArtifactsManager(readTestEnv(controlPlane).ARTIFACTS);
-    const firstResult = await executeBuild({
-      repository,
-      buildSession: new TestBuildSessionObject(),
-      runner: createStubBuildRunner(),
-      artifactStore,
-      ...(artifactsManager !== undefined ? { artifactsManager } : {}),
-      payload,
-    });
-    expect(firstResult.status).toBe("preview-ready");
-
-    if (firstResult.status !== "preview-ready") {
-      throw new Error("expected initial build to reach preview-ready");
-    }
-
-    const eventsBeforeRetry = await repository.listBuildProgressEvents(payload.buildAttemptId);
-    const failingRunner: BuildRunner = {
-      async checkoutAndInstall() {
-        throw new Error("retry must not rerun the sandbox build");
-      },
-      async build() {
-        throw new Error("retry must not rerun the sandbox build");
-      },
-      async publishArtifact() {
-        throw new Error("retry must not rerun the sandbox build");
-      },
-      async run() {
-        throw new Error("retry must not rerun the sandbox build");
-      },
-      async servePreview() {
-        throw new Error("retry must not re-serve the preview");
-      },
-      async readArtifactArchive() {
-        throw new Error("retry must not reread the artifact archive");
-      },
-      async cleanup() {
-        throw new Error("retry must not clean up the preview sandbox");
-      },
-    };
-
-    const retryResult = await executeBuild({
-      repository,
-      buildSession: new TestBuildSessionObject(),
-      runner: failingRunner,
-      artifactStore,
-      ...(artifactsManager !== undefined ? { artifactsManager } : {}),
-      payload,
-    });
-
-    expect(retryResult).toEqual(firstResult);
-    await expect(repository.getBuildAttempt(payload.buildAttemptId)).resolves.toMatchObject({
-      artifactIdentity: firstResult.artifactIdentity,
-      previewExpiresAt: firstResult.previewExpiresAt,
-    });
-    await expect(repository.listBuildProgressEvents(payload.buildAttemptId)).resolves.toHaveLength(
-      eventsBeforeRetry.length,
-    );
-  });
-
   it("records terminal failed state, a failure event, and the deploy reason when promotion deploy fails", async () => {
     const controlPlane = createTestControlPlaneApp();
     const createBody = await createPreparedTestApp(controlPlane);
@@ -2073,7 +1514,9 @@ describe("control-plane build failure elevation", () => {
       workflowInstanceId: "workflow-deploy-fail",
     };
     const buildSession = new TestBuildSessionObject();
-    const runner = createStubBuildRunner();
+    const reviewSandboxManager = createStubReviewSandboxManager({
+      archiveBytes: new TextEncoder().encode("deploy failure archive"),
+    });
 
     // Deployer double that fails the publish, mirroring a real WFP upload error.
     const failingDeployer: Deployer = {
@@ -2082,13 +1525,11 @@ describe("control-plane build failure elevation", () => {
       },
     };
 
-    const artifactsManager = resolveArtifactsManager(readTestEnv(controlPlane).ARTIFACTS);
-    const buildResult = await executeBuild({
+    const buildResult = await simulateOfficialCiBuild({
       repository,
       buildSession,
-      runner,
       artifactStore,
-      ...(artifactsManager !== undefined ? { artifactsManager } : {}),
+      reviewSandboxManager,
       payload,
     });
     expect(buildResult.status).toBe("preview-ready");
@@ -2100,8 +1541,9 @@ describe("control-plane build failure elevation", () => {
     const promotionResult = await executePromotion({
       repository,
       buildSession,
-      runner,
+      reviewSandboxManager,
       deployerForTarget: alwaysDeployWith(failingDeployer),
+      appCapabilities: createStubAppCapabilities(),
       payload,
       buildResult,
     });
@@ -2161,20 +1603,20 @@ describe("control-plane build failure elevation", () => {
       workflowInstanceId: "workflow-migration-fail",
     };
     const buildSession = new TestBuildSessionObject();
-    const runner = createStubBuildRunner();
+    const reviewSandboxManager = createStubReviewSandboxManager({
+      archiveBytes: new TextEncoder().encode("migration failure archive"),
+    });
     const deployer: Deployer = {
       async deploy() {
         throw new Error("deploy must not run after migration failure");
       },
     };
 
-    const artifactsManager = resolveArtifactsManager(readTestEnv(controlPlane).ARTIFACTS);
-    const buildResult = await executeBuild({
+    const buildResult = await simulateOfficialCiBuild({
       repository,
       buildSession,
-      runner,
       artifactStore,
-      ...(artifactsManager !== undefined ? { artifactsManager } : {}),
+      reviewSandboxManager,
       payload,
     });
     expect(buildResult.status).toBe("preview-ready");
@@ -2186,7 +1628,7 @@ describe("control-plane build failure elevation", () => {
     const promotionResult = await executePromotion({
       repository,
       buildSession,
-      runner,
+      reviewSandboxManager,
       deployerForTarget: alwaysDeployWith(deployer),
       appCapabilities: createStubAppCapabilities({
         async apply() {
@@ -2245,17 +1687,17 @@ describe("control-plane build failure elevation", () => {
       workflowInstanceId: "workflow-funnel",
     };
     const buildSession = new TestBuildSessionObject();
-    const runner = createStubBuildRunner();
+    const reviewSandboxManager = createStubReviewSandboxManager({
+      archiveBytes: new TextEncoder().encode("terminal failure archive"),
+    });
 
     // Reach preview-ready, then simulate the Workflow's terminal-failure funnel
     // (top-level catch / approval timeout) writing terminal state.
-    const artifactsManager = resolveArtifactsManager(readTestEnv(controlPlane).ARTIFACTS);
-    const buildResult = await executeBuild({
+    const buildResult = await simulateOfficialCiBuild({
       repository,
       buildSession,
-      runner,
       artifactStore,
-      ...(artifactsManager !== undefined ? { artifactsManager } : {}),
+      reviewSandboxManager,
       payload,
     });
     expect(buildResult.status).toBe("preview-ready");
@@ -2263,7 +1705,7 @@ describe("control-plane build failure elevation", () => {
     const result = await finishFailedBuild({
       repository,
       buildSession,
-      runner,
+      reviewSandboxManager,
       buildAttemptId: payload.buildAttemptId,
       buildSessionId: payload.buildSessionId,
       failureMessage: "canonical build workflow failed: promotion build records were not found",
@@ -2284,433 +1726,53 @@ describe("control-plane build failure elevation", () => {
       message: "canonical build workflow failed: promotion build records were not found",
     });
   });
-
-  it("fails the build before deploy when output violates the template artifact contract", async () => {
-    const controlPlane = createTestControlPlaneApp();
-    const createBody = await createPreparedTestApp(controlPlane);
-    const repository = readTestRepository(controlPlane);
-    const artifactStore = readTestEnv(controlPlane).ARTIFACT_STORE;
-
-    if (createBody.sourceRepository === undefined) {
-      throw new Error("prepared test app is missing its source repository");
-    }
-
-    const sourceIdentity = createSourceIdentity({
-      sourceRepository: createBody.sourceRepository,
-      pushedRef: "refs/heads/main",
-      commitSha: "5555555555555555555555555555555555555555",
-    });
-    const payload = {
-      appId: createBody.app.id,
-      tenantId: "tenant-1",
-      actorId: "actor-1",
-      sourceIdentity,
-      beforeCommitSha: "4444444444444444444444444444444444444444",
-      buildAttemptId: "build-attempt-contract",
-      buildSessionId: "build-session-contract",
-      sessionExpiresAt: "2026-06-12T20:00:00.000Z",
-      now: "2026-06-12T19:00:00.000Z",
-      workflowInstanceId: "workflow-contract",
-    };
-    const buildSession = new TestBuildSessionObject();
-
-    // Runner that builds "successfully" but omits the required Vinext client
-    // asset marker, so the runtime artifact shape is incomplete. run() stops at
-    // publish-artifact (serve-preview is now a separate call), and servePreview
-    // throws if reached — the contract check must fail before preview starts.
-    let servePreviewCalled = false;
-    const violatingRunner: BuildRunner = {
-      async cleanup() {},
-      async readArtifactArchive() {
-        throw new Error("archive must not be read when the contract fails");
-      },
-      async servePreview() {
-        servePreviewCalled = true;
-        throw new Error("servePreview must not start when the contract fails");
-      },
-      async checkoutAndInstall(input, hooks) {
-        for (const stage of ["checkout-source", "validate-template", "install-dependencies"] as const) {
-          await hooks?.onStage?.({ stage, status: "running" });
-          await hooks?.onStage?.({ stage, status: "completed" });
-        }
-        return {
-          status: "succeeded",
-          sandboxName: input.sandboxName,
-          workspaceDir: "/workspace/source",
-          durationMs: 1,
-        };
-      },
-      async build(_input, hooks) {
-        await hooks?.onStage?.({ stage: "run-build", status: "running" });
-        await hooks?.onStage?.({ stage: "run-build", status: "completed" });
-        return { status: "succeeded", logs: { stdout: "", stderr: "" }, durationMs: 1 };
-      },
-      async publishArtifact(input, hooks) {
-        await hooks?.onStage?.({ stage: "publish-artifact", status: "running" });
-        await hooks?.onStage?.({ stage: "publish-artifact", status: "completed" });
-        return {
-          status: "succeeded",
-          manifestHash: "contract-violating-manifest",
-          outputDirectory: input.outputDirectory,
-          outputFiles: ["./server/index.js", "./client/app.js"],
-          logs: { stdout: "", stderr: "" },
-          durationMs: 1,
-        };
-      },
-      async run() {
-        throw new Error("orchestration uses hybrid methods");
-      },
-    };
-
-    const artifactsManager = resolveArtifactsManager(readTestEnv(controlPlane).ARTIFACTS);
-    const buildResult = await executeBuild({
-      repository,
-      buildSession,
-      runner: violatingRunner,
-      artifactStore,
-      ...(artifactsManager !== undefined ? { artifactsManager } : {}),
-      payload,
-    });
-
-    expect(buildResult.status).toBe("failed");
-    if (buildResult.status === "failed") {
-      expect(buildResult.failureMessage).toContain("template artifact contract violation");
-      expect(buildResult.failureMessage).toContain("missing required file: index.html");
-    }
-
-    // The contract failure must occur BEFORE serve-preview: the preview server
-    // never starts for output that will be rejected.
-    expect(servePreviewCalled).toBe(false);
-
-    // Terminal failed build state with the contract message, and nothing archived.
-    const failedBuildAttempt = await repository.getBuildAttempt(payload.buildAttemptId);
-    expect(failedBuildAttempt).toMatchObject({ status: "failed", finishedAt: payload.now });
-
-    const events = await repository.listBuildProgressEvents(payload.buildAttemptId);
-    expect(events).toContainEqual(expect.objectContaining({
-      stage: "validate-artifact-contract",
-      status: "failed",
-    }));
-    expect(events.at(-1)).toMatchObject({ stage: "build-failed", status: "failed" });
-  });
-
-  it("passes an Artifacts checkout source with a read token to the build runner", async () => {
-    const controlPlane = createTestControlPlaneApp();
-    const createBody = await createPreparedTestApp(controlPlane);
-    const repository = readTestRepository(controlPlane);
-    const artifactStore = readTestEnv(controlPlane).ARTIFACT_STORE;
-
-    if (createBody.sourceRepository === undefined) {
-      throw new Error("prepared test app is missing its source repository");
-    }
-
-    const sourceRepository = {
-      ...createBody.sourceRepository,
-      gitRemoteUrl: "https://artifacts.example/default/demo.git",
-      lineage: {
-        templateRepositoryName: "template-static-app-starter",
-        baselineCommitSha: "1111111111111111111111111111111111111111",
-      },
-    };
-    await repository.saveApp({ ...createBody.app, sourceRepository });
-    const sourceIdentity = createSourceIdentity({
-      sourceRepository,
-      pushedRef: "refs/heads/main",
-      commitSha: "2222222222222222222222222222222222222222",
-    });
-    const payload = {
-      appId: createBody.app.id,
-      tenantId: "tenant-1",
-      actorId: "actor-1",
-      sourceIdentity,
-      buildAttemptId: "build-attempt-artifacts-checkout",
-      buildSessionId: "build-session-artifacts-checkout",
-      sessionExpiresAt: "2026-06-12T20:00:00.000Z",
-      now: "2026-06-12T19:00:00.000Z",
-      workflowInstanceId: "workflow-artifacts-checkout",
-    };
-    const buildSession = new TestBuildSessionObject();
-    let observedSource: unknown;
-    const runner: BuildRunner = {
-      async cleanup() {},
-      async readArtifactArchive() {
-        return new TextEncoder().encode("archive");
-      },
-      async servePreview() {
-        return { status: "succeeded", previewUrl: undefined };
-      },
-      async checkoutAndInstall(input, hooks) {
-        observedSource = input.source;
-        for (const stage of [
-          "checkout-source",
-          "source-change-policy",
-          "validate-template",
-          "install-dependencies",
-        ] as const) {
-          await hooks?.onStage?.({ stage, status: "running" });
-          await hooks?.onStage?.({ stage, status: "completed" });
-        }
-        return {
-          status: "succeeded",
-          sandboxName: input.sandboxName,
-          workspaceDir: "/workspace/source",
-          durationMs: 1,
-        };
-      },
-      async build(_input, hooks) {
-        await hooks?.onStage?.({ stage: "run-build", status: "running" });
-        await hooks?.onStage?.({ stage: "run-build", status: "completed" });
-        return { status: "succeeded", logs: { stdout: "", stderr: "" }, durationMs: 1 };
-      },
-      async publishArtifact(input, hooks) {
-        await hooks?.onStage?.({ stage: "publish-artifact", status: "running" });
-        await hooks?.onStage?.({ stage: "publish-artifact", status: "completed" });
-        return {
-          status: "succeeded",
-          manifestHash: "artifacts-checkout-manifest",
-          outputDirectory: input.outputDirectory,
-          outputFiles: ["index.html"],
-          logs: { stdout: "", stderr: "" },
-          durationMs: 1,
-        };
-      },
-      async run() {
-        throw new Error("orchestration uses hybrid methods");
-      },
-    };
-    const env = {
-      ARTIFACTS: {
-        async get(repositoryName: string) {
-          expect(repositoryName).toBe(sourceRepository.repositoryName);
-          return {
-            remote: "https://artifacts.example/default/demo.git",
-            defaultBranch: "main",
-            async createToken(scope: string, ttlSeconds: number) {
-              expect(scope).toBe("read");
-              expect(ttlSeconds).toBe(900);
-              return {
-                id: "read-token-id",
-                plaintext: "read-token",
-                scope: "read" as const,
-                expiresAt: "2026-07-29T00:15:00.000Z",
-              };
-            },
-          };
-        },
-      },
-    };
-
-    const artifactsManager = resolveArtifactsManager(env.ARTIFACTS);
-    const buildResult = await executeBuild({
-      repository,
-      buildSession,
-      runner,
-      artifactStore,
-      ...(artifactsManager !== undefined ? { artifactsManager } : {}),
-      payload,
-    });
-
-    expect(buildResult.status).toBe("preview-ready");
-    expect(observedSource).toMatchObject({
-      kind: "artifacts-checkout",
-      remoteUrl: "https://artifacts.example/default/demo.git",
-      beforeCommitSha: "1111111111111111111111111111111111111111",
-      afterCommitSha: "2222222222222222222222222222222222222222",
-      readToken: "read-token",
-    });
-  });
-
-  it("fails instead of building the template baseline when an Artifacts-backed app has no Artifacts binding", async () => {
-    const controlPlane = createTestControlPlaneApp();
-    const createBody = await createPreparedTestApp(controlPlane);
-    const repository = readTestRepository(controlPlane);
-    const artifactStore = readTestEnv(controlPlane).ARTIFACT_STORE;
-
-    if (createBody.sourceRepository === undefined) {
-      throw new Error("prepared test app is missing its source repository");
-    }
-
-    const sourceRepository = {
-      ...createBody.sourceRepository,
-      gitRemoteUrl: "https://artifacts.example/default/demo.git",
-      lineage: {
-        templateRepositoryName: "template-static-app-starter",
-        baselineCommitSha: "1111111111111111111111111111111111111111",
-      },
-    };
-    await repository.saveApp({ ...createBody.app, sourceRepository });
-    const sourceIdentity = createSourceIdentity({
-      sourceRepository,
-      pushedRef: "refs/heads/main",
-      commitSha: "2222222222222222222222222222222222222222",
-    });
-    const payload = {
-      appId: createBody.app.id,
-      tenantId: "tenant-1",
-      actorId: "actor-1",
-      sourceIdentity,
-      buildAttemptId: "build-attempt-missing-artifacts-binding",
-      buildSessionId: "build-session-missing-artifacts-binding",
-      sessionExpiresAt: "2026-06-12T20:00:00.000Z",
-      now: "2026-06-12T19:00:00.000Z",
-      workflowInstanceId: "workflow-missing-artifacts-binding",
-    };
-    const buildSession = new TestBuildSessionObject();
-    const runner: BuildRunner = {
-      async cleanup() {},
-      async servePreview() {
-        throw new Error("runner must not serve preview when Artifacts binding is missing");
-      },
-      async readArtifactArchive() {
-        return new TextEncoder().encode("archive");
-      },
-      async checkoutAndInstall() {
-        throw new Error("runner must not build the template baseline");
-      },
-      async build() {
-        throw new Error("runner must not build the template baseline");
-      },
-      async publishArtifact() {
-        throw new Error("runner must not build the template baseline");
-      },
-      async run() {
-        throw new Error("runner must not build the template baseline");
-      },
-    };
-
-    await expect(executeBuild({
-      repository,
-      buildSession,
-      runner,
-      artifactStore,
-      payload,
-    })).rejects.toThrow(
-      `artifacts checkout requires ARTIFACTS binding for source repository app: ${createBody.app.id}`,
-    );
-  });
-
-  it("mints the build read token via the Artifacts binding without any REST fallback", async () => {
-    // The account API token is present in env but must never be used: minting a
-    // read token is a first-class binding operation, so checkout must call
-    // ArtifactsRepo.createToken and never fall back to the REST API.
-    const originalFetch = globalThis.fetch;
-    const fetchMock = vi.fn(async () => new Response("{}", {
-      status: 200,
-      headers: { "content-type": "application/json" },
-    }));
-    globalThis.fetch = fetchMock as unknown as typeof fetch;
-
-    try {
-      const controlPlane = createTestControlPlaneApp();
-      const createBody = await createPreparedTestApp(controlPlane);
-      const repository = readTestRepository(controlPlane);
-      const artifactStore = readTestEnv(controlPlane).ARTIFACT_STORE;
-
-      if (createBody.sourceRepository === undefined) {
-        throw new Error("prepared test app is missing its source repository");
-      }
-
-      const sourceRepository = {
-        ...createBody.sourceRepository,
-        gitRemoteUrl: "https://artifacts.example/gda/demo.git",
-        lineage: {
-          templateRepositoryName: "template-static-app-starter",
-          baselineCommitSha: "1111111111111111111111111111111111111111",
-        },
-      };
-      await repository.saveApp({ ...createBody.app, sourceRepository });
-      const sourceIdentity = createSourceIdentity({
-        sourceRepository,
-        pushedRef: "refs/heads/main",
-        commitSha: "2222222222222222222222222222222222222222",
-      });
-      const payload = {
-        appId: createBody.app.id,
-        tenantId: "tenant-1",
-        actorId: "actor-1",
-        sourceIdentity,
-        buildAttemptId: "build-attempt-artifacts-binding-token",
-        buildSessionId: "build-session-artifacts-binding-token",
-        sessionExpiresAt: "2026-06-12T20:00:00.000Z",
-        now: "2026-06-12T19:00:00.000Z",
-        workflowInstanceId: "workflow-artifacts-binding-token",
-      };
-      const buildSession = new TestBuildSessionObject();
-      let observedSource: unknown;
-      const runner: BuildRunner = {
-        async cleanup() {},
-        async servePreview() {
-          return { status: "succeeded", previewUrl: undefined };
-        },
-        async readArtifactArchive() {
-          return new TextEncoder().encode("archive");
-        },
-        async checkoutAndInstall(input) {
-          observedSource = input.source;
-          return {
-            status: "succeeded",
-            sandboxName: input.sandboxName,
-            workspaceDir: "/workspace/source",
-            durationMs: 1,
-          };
-        },
-        async build() {
-          return { status: "succeeded", logs: { stdout: "", stderr: "" }, durationMs: 1 };
-        },
-        async publishArtifact(input) {
-          return {
-            status: "succeeded",
-            manifestHash: "artifacts-binding-token-manifest",
-            outputDirectory: input.outputDirectory,
-            outputFiles: ["index.html"],
-            logs: { stdout: "", stderr: "" },
-            durationMs: 1,
-          };
-        },
-        async run() {
-          throw new Error("orchestration uses hybrid methods");
-        },
-      };
-      const env = {
-        CONTROL_PLANE_ACCOUNT_ID: "account-1",
-        CONTROL_PLANE_API_TOKEN: "account-token",
-        ARTIFACTS: {
-          async get(repositoryName: string) {
-            expect(repositoryName).toBe(sourceRepository.repositoryName);
-            return {
-              remote: "https://artifacts.example/gda/demo.git",
-              defaultBranch: "main",
-              async createToken(scope: string, ttlSeconds: number) {
-                expect(scope).toBe("read");
-                expect(ttlSeconds).toBe(900);
-                return {
-                  id: "binding-read-token-id",
-                  plaintext: "binding-read-token",
-                  scope: "read" as const,
-                  expiresAt: "2026-06-12T19:15:00.000Z",
-                };
-              },
-            };
-          },
-        },
-      };
-
-      const artifactsManager = resolveArtifactsManager(env.ARTIFACTS);
-      const buildResult = await executeBuild({
-        repository,
-        buildSession,
-        runner,
-        artifactStore,
-        ...(artifactsManager !== undefined ? { artifactsManager } : {}),
-        payload,
-      });
-
-      expect(buildResult.status).toBe("preview-ready");
-      expect(observedSource).toMatchObject({ readToken: "binding-read-token" });
-      // No REST fallback: the account API token must not be exercised.
-      expect(fetchMock).not.toHaveBeenCalled();
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
-  });
 });
+
+/** Simulates official CI runner outputs while retaining control-plane policy and custody gates. */
+async function simulateOfficialCiBuild(input: ExecuteBuildInput): Promise<ExecuteBuildResult> {
+  const handoff = await prepareCiBuildStep(input);
+  const appRecord = await input.repository.getApp(input.payload.appId);
+  if (appRecord === undefined) {
+    throw new Error(`test CI app was not found: ${input.payload.appId}`);
+  }
+
+  const workerApp = appRecord.templateId === workerAppStarterTemplateId;
+  const sourcePolicy = await evaluateCiSourcePolicyStep(input, handoff, [
+    workerApp ? "src/index.ts" : "app/page.tsx",
+  ]);
+  if (!sourcePolicy.allowed) {
+    return {
+      status: "failed",
+      failureMessage: sourcePolicy.message ?? "source policy denied test CI build",
+      failureKind: "policy-denied",
+    };
+  }
+
+  const contracted = await runValidateArtifactContractStep(input, {
+    ...handoff,
+    manifestHash: `stub-manifest-${handoff.templateVersionId}`,
+    outputFiles: workerApp
+      ? ["_worker.js", "index.html", "migrations/0001_init.sql"]
+      : ["index.html"],
+  });
+  if ("status" in contracted) {
+    return contracted;
+  }
+
+  await input.reviewSandboxManager.restore({
+    sandboxName: contracted.sandboxName,
+    snapshot: { id: `snapshot-${input.payload.buildAttemptId}`, dir: contracted.workspaceDir },
+  });
+  const preview = await input.reviewSandboxManager.serve({
+    sandboxName: contracted.sandboxName,
+    workspaceDir: contracted.workspaceDir,
+    outputDirectory: contracted.outputDirectory,
+  });
+  const previewed = { ...contracted, previewUrl: preview.previewUrl };
+  const archiveBytes = await input.reviewSandboxManager.readArchive({
+    sandboxName: previewed.sandboxName,
+    workspaceDir: previewed.workspaceDir,
+    outputDirectory: previewed.outputDirectory,
+  });
+  return runStoreArtifactBytesStep(input, previewed, archiveBytes);
+}

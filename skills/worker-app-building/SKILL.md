@@ -43,7 +43,7 @@ Build apps that stay inside the platform-owned worker-app starter contract.
 - Keep `buildCommand` and `outputDirectory` untouched: the platform owns
   `pnpm run build` and `dist`, and policy denies anything else.
 - Do not add custom Vite, Worker, or deployment wiring, and do not hardcode a
-  real D1 `database_id`. The binding *name* `DB` is the contract; the platform
+  real D1 `database_id`. The binding _name_ `DB` is the contract; the platform
   provisions the database and binds it at deploy.
 
 ## Editable Surface

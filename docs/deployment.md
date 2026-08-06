@@ -74,21 +74,20 @@ pnpm run deployment:prepare
 
 The command copies only missing files and reports `KEEP` for every existing operator-owned config; it never overwrites deployed values. Customize only the ignored `wrangler.jsonc` files so account, Access, route, and resource identifiers do not enter source control. Both `TEAM_DOMAIN` and `POLICY_AUD` are required for deployed control-plane requests; missing or one-sided Access configuration fails closed. Header-based development identity is enabled only by the local `pnpm dev`/`pnpm start` scripts.
 
-| Value | Where it comes from | Used by |
-| --- | --- | --- |
-| `TEAM_DOMAIN` | Zero Trust team domain, for example `https://<team>.cloudflareaccess.com` | `apps/control-plane/wrangler.jsonc` |
-| `POLICY_AUD` | AUD tag from the Access app for the control-plane host | `apps/control-plane/wrangler.jsonc` |
-| `CONTROL_PLANE_ACCOUNT_ID` | `wrangler whoami` target account id | `apps/control-plane/wrangler.jsonc` |
-| `WFP_DEPLOY_ENABLED` | Set to `"true"` only after all live publish values and the control-plane token are configured | `apps/control-plane/wrangler.jsonc` |
-| `WFP_DISPATCH_NAMESPACE` | WFP namespace created below, default `gda-production` | `apps/control-plane/wrangler.jsonc`, `apps/app-router/wrangler.jsonc` |
-| `APP_ROUTER_BASE_URL` | App router base origin, for example `https://apps.example.com` | control-plane and dashboard vars |
-| `APP_HOST_SUFFIX` | Host suffix after each app slug, for example `apps.example.com` | `apps/app-router/wrangler.jsonc` |
-| `CONTROL_PLANE_PUBLIC_ORIGIN` | control plane public origin, for example `https://control-plane.example.com` | control-plane vars |
-| `DASHBOARD_BASE_URL` | dashboard public origin, for example `https://dashboard.example.com` | control-plane vars |
-| `SANDBOX_PREVIEW_HOSTNAME` | preview wildcard suffix, for example `preview.example.com` | control-plane vars |
-| `ARTIFACTS_PUSH_QUEUE_NAME` | Queue created for Artifacts push events; keep it synchronized with the producer and consumer queue names | control-plane vars and queue bindings |
-| `CLOUDFLARE_ACCOUNT_ID` | Account containing the Analytics Engine datasets | dashboard vars |
-| `AI_GATEWAY_ID` | Cloudflare AI Gateway id for the gatekeeper Worker, default `default` | `apps/ai-gatekeeper/wrangler.jsonc` |
+| Value                         | Where it comes from                                                                           | Used by                                                               |
+| ----------------------------- | --------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| `TEAM_DOMAIN`                 | Zero Trust team domain, for example `https://<team>.cloudflareaccess.com`                     | `apps/control-plane/wrangler.jsonc`                                   |
+| `POLICY_AUD`                  | AUD tag from the Access app for the control-plane host                                        | `apps/control-plane/wrangler.jsonc`                                   |
+| `CONTROL_PLANE_ACCOUNT_ID`    | `wrangler whoami` target account id                                                           | `apps/control-plane/wrangler.jsonc`                                   |
+| `WFP_DEPLOY_ENABLED`          | Set to `"true"` only after all live publish values and the control-plane token are configured | `apps/control-plane/wrangler.jsonc`                                   |
+| `WFP_DISPATCH_NAMESPACE`      | WFP namespace created below, default `gda-production`                                         | `apps/control-plane/wrangler.jsonc`, `apps/app-router/wrangler.jsonc` |
+| `APP_ROUTER_BASE_URL`         | App router base origin, for example `https://apps.example.com`                                | control-plane and dashboard vars                                      |
+| `APP_HOST_SUFFIX`             | Host suffix after each app slug, for example `apps.example.com`                               | `apps/app-router/wrangler.jsonc`                                      |
+| `CONTROL_PLANE_PUBLIC_ORIGIN` | control plane public origin, for example `https://control-plane.example.com`                  | control-plane vars                                                    |
+| `DASHBOARD_BASE_URL`          | dashboard public origin, for example `https://dashboard.example.com`                          | control-plane vars                                                    |
+| `SANDBOX_PREVIEW_HOSTNAME`    | preview wildcard suffix, for example `preview.example.com`                                    | control-plane vars                                                    |
+| `CLOUDFLARE_ACCOUNT_ID`       | Account containing the Analytics Engine datasets                                              | dashboard vars                                                        |
+| `AI_GATEWAY_ID`               | Cloudflare AI Gateway id for the gatekeeper Worker, default `default`                         | `apps/ai-gatekeeper/wrangler.jsonc`                                   |
 
 Tracked examples use non-routable example hostnames and disable WFP deployment. Set real values and routes only in the ignored deployment configurations. A successful deploy with `WFP_DEPLOY_ENABLED="false"` uses the stub deployer and does not prove that a User Worker was published.
 
@@ -142,22 +141,20 @@ After configuring the ignored Wrangler files, explicitly allow the preparation c
 pnpm run deployment:prepare -- --apply
 ```
 
-Without `--apply`, the command performs no Cloudflare mutations. With `--apply`, it first validates local configuration, inspects the configured account, and creates only a missing R2 bucket, Artifacts push Queue, or Workers for Platforms dispatch namespace. Existing resources are preserved.
+Without `--apply`, the command performs no Cloudflare mutations. With `--apply`, it first validates local configuration, inspects the configured account, and creates only a missing R2 bucket or Workers for Platforms dispatch namespace. Existing resources are preserved.
 
 The equivalent manual commands are:
 
 ```sh
 export CLOUDFLARE_ACCOUNT_ID="<account-id>"
 pnpm --filter @gda/control-plane exec wrangler r2 bucket create gda-artifact-archives
-pnpm --filter @gda/control-plane exec wrangler queues create gda-artifacts-push-events
+pnpm --filter @gda/control-plane exec wrangler r2 bucket create gda-ci-workspace-backups
 pnpm --filter @gda/app-router exec wrangler dispatch-namespace create gda-production
 ```
 
 The AI gatekeeper Worker (`apps/ai-gatekeeper`) uses a Cloudflare AI Gateway for observability. If `AI_GATEWAY_ID` in its `wrangler.jsonc` is set to `default`, the gateway is auto-created on first use. To use a named gateway, create it in the dashboard and set `AI_GATEWAY_ID` to its id before deploying.
 
 Use the manual commands only when diagnosing the helper or intentionally provisioning resources outside its workflow. If a resource already exists, keep using it and confirm the name matches the Worker configuration.
-
-If you choose a non-default queue name, update all three control-plane settings: `ARTIFACTS_PUSH_QUEUE_NAME`, the `ARTIFACTS_PUSH_QUEUE` producer queue, and the consumer queue.
 
 The helper deliberately does not accept secret values or configure Access, DNS, or certificates. Those remain explicit operator steps because they cross account security and zone boundaries. Alchemy or another IaC tool may be useful later, but this narrow script is easier to audit while the prototype resource shape and Cloudflare beta features are still changing.
 
@@ -170,11 +167,7 @@ The runtime control-plane token needs these account permissions:
 - `Workers Scripts:Edit` to publish Workers for Platforms User Workers.
 - `Workers for Platforms:Edit` to publish into the dispatch namespace and upload assets.
 - `D1:Edit` to create per-app databases, apply migrations, and run governed SQL queries.
-- `Queues:Read` to resolve the configured push queue name to its queue id.
-- `Queues:Edit` to create the Artifacts repo push event subscription that delivers to the queue.
 - `Account Analytics:Read` to query Workers Analytics Engine from the control plane. This permission is required for the `getAppLogs` operation, which reads tenant app logs captured by the Tail Worker from the `gda_app_logs` Analytics Engine dataset.
-
-If the dashboard exposes event subscriptions as a separate token permission, grant that permission with edit access as well. The queue event-subscription API is an account configuration API, not a Worker Queue binding capability.
 
 Artifacts repository creation and short-lived Git credentials use the Worker Artifacts binding, not a REST fallback through this token. Workers AI inference similarly uses the gatekeeper's Workers AI binding.
 
@@ -184,6 +177,23 @@ Store the tokens as Worker secrets only:
 export CLOUDFLARE_ACCOUNT_ID="<account-id>"
 pnpm --filter @gda/control-plane exec wrangler secret put CONTROL_PLANE_API_TOKEN -c wrangler.jsonc
 ```
+
+The upstream `@cloudflare/ci` snapshot implementation transfers workspace backups through R2's S3-compatible API, so the `BACKUP_BUCKET` binding alone is not sufficient. Create bucket-scoped S3 credentials for `gda-ci-workspace-backups`:
+
+1. In the Cloudflare dashboard, open **R2 object storage**.
+2. Under **Account Details**, select **Manage** next to **API Tokens**.
+3. Create an account or user R2 API token with **Object Read & Write** permission.
+4. Scope the token to the `gda-ci-workspace-backups` bucket only.
+5. Copy both the **Access Key ID** and **Secret Access Key** when shown. The secret cannot be viewed again.
+
+Store those values interactively as control-plane Worker secrets:
+
+```sh
+pnpm --filter @gda/control-plane exec wrangler secret put R2_ACCESS_KEY_ID -c wrangler.jsonc
+pnpm --filter @gda/control-plane exec wrangler secret put R2_SECRET_ACCESS_KEY -c wrangler.jsonc
+```
+
+These are R2 S3 credentials, not the `CONTROL_PLANE_API_TOKEN`. Do not pass either value on the command line or commit them to a Wrangler configuration.
 
 The dashboard queries Analytics Engine directly for prototype metrics. Create a separate least-privilege token with Account Analytics Read and store it on the dashboard Worker:
 
@@ -196,7 +206,7 @@ Wrangler uses the Worker name from `apps/control-plane/wrangler.jsonc` (`gda-con
 
 Do not put token values in `wrangler.jsonc`, `.env`, docs, handoff files, or git.
 
-These runtime tokens are separate from Wrangler's authenticated operator identity. The Wrangler identity also needs permission to create and deploy the configured Workers, routes, R2 bucket, Queue, dispatch namespace, Containers, Durable Objects, Workflow, Tail Worker, and Workers AI binding.
+These runtime tokens are separate from Wrangler's authenticated operator identity. The Wrangler identity also needs permission to create and deploy the configured Workers, routes, R2 bucket, dispatch namespace, Containers, Durable Objects, Workflow, Tail Worker, and Workers AI binding.
 
 ## 7. Bootstrap Golden Template Repositories
 
@@ -223,13 +233,13 @@ DNS and TLS are required for the demo because the MCP endpoint, dashboard, deplo
 
 Required hostnames:
 
-| Hostname | Purpose | Requirement |
-| --- | --- | --- |
-| `control-plane.example.com` | control plane and `/mcp` | Access app + Worker custom domain |
-| `dashboard.example.com` | human approval dashboard | Same Access application/AUD as control plane + Worker custom domain |
-| `apps.example.com` | app router base host | Worker custom domain |
-| `*.apps.example.com` | deployed app slugs | proxied wildcard DNS + cert + Worker route |
-| `*.preview.example.com` | sandbox preview URLs | proxied wildcard DNS + cert + Worker route |
+| Hostname                    | Purpose                  | Requirement                                                         |
+| --------------------------- | ------------------------ | ------------------------------------------------------------------- |
+| `control-plane.example.com` | control plane and `/mcp` | Access app + Worker custom domain                                   |
+| `dashboard.example.com`     | human approval dashboard | Same Access application/AUD as control plane + Worker custom domain |
+| `apps.example.com`          | app router base host     | Worker custom domain                                                |
+| `*.apps.example.com`        | deployed app slugs       | proxied wildcard DNS + cert + Worker route                          |
+| `*.preview.example.com`     | sandbox preview URLs     | proxied wildcard DNS + cert + Worker route                          |
 
 For nested wildcard hostnames, confirm your certificate covers the complete suffix. Universal SSL may not cover multiple labels below the zone. Use Advanced Certificate Manager or explicit certificate coverage for those wildcard names.
 
@@ -274,7 +284,7 @@ Run the deployment check after resources and secrets are configured:
 pnpm run deployment:check
 ```
 
-The command validates required values, live publishing, exact custom-domain and wildcard routes, account-id consistency, app-router origins, dispatch namespaces, and Queue names across the ignored configs. It then performs read-only Wrangler checks for account access, the R2 bucket, Queue, dispatch namespace, and required Worker secret names. It never reads secret values.
+The command validates required values, live publishing, exact custom-domain and wildcard routes, account-id consistency, app-router origins, and dispatch namespaces across the ignored configs. It then performs read-only Wrangler checks for account access, both R2 buckets, the dispatch namespace, and required Worker secret names. It never reads secret values.
 
 Failures are reported before a deploy starts:
 
@@ -328,7 +338,7 @@ This checks that the MCP endpoint returns the expected `401` Managed OAuth chall
 
 ### Real Artifacts Event Smoke
 
-Source repository preparation confirms app-level push-event wiring before it reports success. After preparation succeeds, opt into the real-event smoke to prove that a Git push starts a canonical build:
+After source repository preparation succeeds, opt into the real-event smoke to prove that a Git push reaches the namespace-wide Workflow trigger and starts a canonical build:
 
 ```sh
 pnpm run deployment:verify -- --smoke
@@ -347,10 +357,6 @@ The script checks control-plane deployment state but does not fetch the returned
 ```sh
 curl -i "https://<slug>.apps.example.com/"
 ```
-
-### Simulated Push Harness
-
-The repository also contains `pnpm run live:tenant-app`, which calls the deployed `simulateSourcePush` prototype operation. Its default synthetic commit SHA does not exist in the prepared Artifacts repository, so it is not a valid smoke test for the current binding-backed source checkout path. Use it only with a commit SHA that exists in the prepared repository or in a test environment that replaces source checkout.
 
 ## 12. Run The Model-Driven Demo
 
@@ -378,9 +384,7 @@ See `docs/demo-flow.md` for the detailed user flow.
 
 ## Current Prototype Limits
 
-- App-level Artifacts push-event setup uses the account API because the generated Workers bindings do not expose event-subscription management. Failed setup leaves durable repository coordinates but returns a retryable preparation error.
 - Real Artifacts events do not contain source repository size, so the source-size quota is not enforced on that path.
-- The simulated push harness uses the deployed `simulateSourcePush` prototype operation and does not prove Artifacts event delivery.
 - Preview URLs require wildcard DNS and certificate coverage for `*.preview.example.com`.
 - Identity assumes one authenticated human maps to one tenant.
 - All durable control-plane state currently shares one SQLite-backed Durable Object instance.

@@ -1,26 +1,10 @@
-import type {
-  App,
-  ArtifactIdentity,
-  CapabilityGrant,
-  CapabilityKind,
-} from "@gda/contracts";
-import {
-  AI_GATEKEEPER_ENTRYPOINT,
-  AI_GATEKEEPER_SCRIPT_NAME,
-} from "./deploy/identities.js";
+import type { App, ArtifactIdentity, CapabilityGrant, CapabilityKind } from "@gda/contracts";
+
+import type { AiCapabilityProvisioner } from "./ai-gateway.js";
+import type { MigrationApplier } from "./apply-migrations.js";
+import type { DatabaseProvisioner } from "./d1-provisioner.js";
+import { AI_GATEKEEPER_ENTRYPOINT, AI_GATEKEEPER_SCRIPT_NAME } from "./deploy/identities.js";
 import type { WfpWorkerBinding } from "./deploy/wfp-worker-deployer.js";
-import {
-  createStubMigrationApplier,
-  type MigrationApplier,
-} from "./apply-migrations.js";
-import {
-  createStubAiCapabilityProvisioner,
-  type AiCapabilityProvisioner,
-} from "./ai-gateway.js";
-import {
-  createStubDatabaseProvisioner,
-  type DatabaseProvisioner,
-} from "./d1-provisioner.js";
 
 const supportedCapabilityKinds = ["d1", "ai"] as const satisfies readonly CapabilityKind[];
 
@@ -70,9 +54,7 @@ const capabilityBindings = {
 } satisfies Record<CapabilityKind, AppCapability["createBinding"]>;
 
 /** Builds the supported capability registry around environment-specific side-effect ports. */
-export function createAppCapabilities(
-  dependencies: AppCapabilityDependencies,
-): AppCapabilities {
+export function createAppCapabilities(dependencies: AppCapabilityDependencies): AppCapabilities {
   return {
     d1: {
       capability: "d1",
@@ -118,17 +100,6 @@ export function createAppCapabilities(
       createBinding: capabilityBindings.ai,
     },
   };
-}
-
-/** Deterministic capability registry for Node tests, smoke, and local development. */
-export function createStubAppCapabilities(
-  migrationApplier: MigrationApplier = createStubMigrationApplier(),
-): AppCapabilities {
-  return createAppCapabilities({
-    databaseProvisioner: createStubDatabaseProvisioner(),
-    aiCapabilityProvisioner: createStubAiCapabilityProvisioner(),
-    migrationApplier,
-  });
 }
 
 /** Translates enabled grants into their Cloudflare binding metadata in stable kind order. */

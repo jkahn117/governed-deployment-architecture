@@ -145,8 +145,9 @@ export const sourceRepositorySchema = z.strictObject({
   // Present once the repo is seeded by forking a golden template repo. Optional
   // because the local-placeholder path (tests/smoke) does not fork (ADR-0004).
   lineage: sourceRepositoryLineageSchema.optional(),
-  // Persisted only after durable coordinates and all required push-event wiring
-  // are confirmed, so clients can distinguish prepared from retryable state.
+  // Persisted once durable fork coordinates and lineage are saved. Not gated on
+  // per-repo Event Subscriptions; the namespace trigger is deployment config
+  // (ADR-0009). Clients use this to distinguish prepared from retryable state.
   preparationReadyAt: timestampSchema.optional(),
 });
 
@@ -178,12 +179,7 @@ export const artifactIdentitySchema = z.strictObject({
 
 // Archival removes an app from serving and build paths immediately. Resource
 // deletion is tracked separately because it runs asynchronously in a Workflow.
-export const appArchiveCleanupStatusSchema = z.enum([
-  "pending",
-  "running",
-  "complete",
-  "failed",
-]);
+export const appArchiveCleanupStatusSchema = z.enum(["pending", "running", "complete", "failed"]);
 
 export const appArchiveCleanupSchema = z.strictObject({
   status: appArchiveCleanupStatusSchema,
@@ -288,12 +284,7 @@ export const buildAttemptSchema = z.strictObject({
 });
 
 // Build sessions expose transient live status without becoming durable truth.
-export const buildSessionStatusSchema = z.enum([
-  "pending",
-  "open",
-  "closed",
-  "expired",
-]);
+export const buildSessionStatusSchema = z.enum(["pending", "open", "closed", "expired"]);
 
 export const buildSessionSchema = z.strictObject({
   id: idSchema,
@@ -369,10 +360,12 @@ export const wfpDeployedConfigSchema = z.strictObject({
   compatibility_flags: z.array(z.string()).optional(),
   observability: z.strictObject({ enabled: z.boolean() }).optional(),
   assets: z.strictObject({
-    config: z.strictObject({
-      not_found_handling: z.string().optional(),
-      html_handling: z.string().optional(),
-    }).optional(),
+    config: z
+      .strictObject({
+        not_found_handling: z.string().optional(),
+        html_handling: z.string().optional(),
+      })
+      .optional(),
   }),
   bindings: z.array(
     z.union([
@@ -391,12 +384,7 @@ export const wfpDeployedConfigSchema = z.strictObject({
 });
 
 // Deployments point the single prototype production target at an app version.
-export const deploymentStatusSchema = z.enum([
-  "pending",
-  "active",
-  "failed",
-  "rolled-back",
-]);
+export const deploymentStatusSchema = z.enum(["pending", "active", "failed", "rolled-back"]);
 
 export const deploymentSchema = z.strictObject({
   id: idSchema,
@@ -539,45 +527,16 @@ export const mintSourceRepositoryCredentialResponseSchema = z.strictObject({
   credential: sourceRepositoryCredentialSchema,
 });
 
-// Simulated source pushes let the prototype exercise lifecycle writes before real Artifacts events.
-export const simulateSourcePushRequestSchema = z.strictObject({
-  appId: idSchema,
-  pushedRef: gitRefSchema,
-  commitSha: gitCommitShaSchema,
-  changedPaths: z.array(z.string().min(1)).min(1),
-  sourceRepositorySizeBytes: z.number().int().nonnegative(),
-});
+// All-zero Git SHA used by Artifacts for initial-push `before` and delete `after`.
+export const GIT_ZERO_COMMIT_SHA = "0000000000000000000000000000000000000000";
 
-// The push is asynchronous: it accepts the build (after the synchronous
-// source-change policy gate) and hands off to the canonical-build Workflow. The
-// response acknowledges the queued build; the immutable AppVersion, the
-// production Deployment, and the build-promotion decision are produced by the
-// Workflow and observed afterwards via findBuildAttemptBySource /
-// getAppDeploymentInstructions / getBuildSessionSnapshot.
-export const simulateSourcePushResponseSchema = z.strictObject({
-  status: z.literal("pending"),
-  buildAttempt: buildAttemptSchema,
-  buildSession: buildSessionSchema,
-  buildEvents: z.array(buildProgressEventSchema),
-  sourceChangePolicyDecision: policyDecisionSchema,
-});
-
-// Mock Artifacts push events unblock queue integration before account support is enabled.
-export const mockArtifactsPushEventSchema = z.strictObject({
-  artifactsNamespace: z.string().min(1),
-  repositoryName: z.string().min(1),
-  pushedRef: gitRefSchema,
-  commitSha: gitCommitShaSchema,
-  changedPaths: z.array(z.string().min(1)).min(1),
-  sourceRepositorySizeBytes: z.number().int().nonnegative(),
-  diagnostics: diagnosticMetadataSchema.optional(),
-});
-
-// Real Artifacts repo pushed event delivered by Queues event subscriptions. The
-// payload intentionally has no changedPaths; the build runner checks out the
-// commit and computes before..after for source-change policy enforcement.
+// Real Artifacts repo pushed event. Delivered by Queues subscriptions today and
+// by the namespace-wide direct Workflow trigger (ADR-0009). The payload has no
+// changedPaths; the runner checks out the commit and diffs before..after.
+// Optional `id` is operational only — native Workflow instanceId is authoritative.
 export const artifactsRepoPushedEventSchema = z.strictObject({
-  type: z.string().min(1),
+  id: z.string().min(1).optional(),
+  type: z.literal("cf.artifacts.repo.pushed"),
   source: z.strictObject({
     type: z.literal("artifacts.repo"),
     namespace: z.string().min(1),
@@ -587,24 +546,12 @@ export const artifactsRepoPushedEventSchema = z.strictObject({
     ref: gitRefSchema,
     before: gitCommitShaSchema,
     after: gitCommitShaSchema,
-    commits: z.array(z.unknown()),
+    // Commit diagnostics are optional on the direct path; queue events may omit them.
+    commits: z.array(z.unknown()).optional(),
     totalCommitsCount: z.number().int().nonnegative().optional(),
     commitsTruncated: z.boolean().optional(),
   }),
   metadata: z.unknown().optional(),
-});
-
-export const enqueueMockArtifactsPushRequestSchema = z.strictObject({
-  appId: idSchema,
-  pushedRef: gitRefSchema.optional(),
-  commitSha: gitCommitShaSchema,
-  changedPaths: z.array(z.string().min(1)).min(1),
-  sourceRepositorySizeBytes: z.number().int().nonnegative(),
-});
-
-export const enqueueMockArtifactsPushResponseSchema = z.strictObject({
-  queued: z.literal(true),
-  event: mockArtifactsPushEventSchema,
 });
 
 export const findBuildAttemptBySourceRequestSchema = z.strictObject({
@@ -844,12 +791,7 @@ export const listAppVersionsResponseSchema = z.strictObject({
 
 // Diff tab slice 2: one file's content pair between two source commits.
 // Pierre's FileDiff takes before/after text; binary/truncated files omit contents.
-export const sourceDiffFileStatusSchema = z.enum([
-  "added",
-  "deleted",
-  "modified",
-  "renamed",
-]);
+export const sourceDiffFileStatusSchema = z.enum(["added", "deleted", "modified", "renamed"]);
 
 export const sourceDiffFileSchema = z.strictObject({
   path: z.string().min(1),
@@ -916,9 +858,7 @@ export type ArtifactContract = z.infer<typeof artifactContractSchema>;
 export type ArtifactDeployTarget = z.infer<typeof artifactDeployTargetSchema>;
 export type SourceRepository = z.infer<typeof sourceRepositorySchema>;
 export type SourceRepositoryLineage = z.infer<typeof sourceRepositoryLineageSchema>;
-export type SourceRepositoryCredential = z.infer<
-  typeof sourceRepositoryCredentialSchema
->;
+export type SourceRepositoryCredential = z.infer<typeof sourceRepositoryCredentialSchema>;
 export type SourceIdentity = z.infer<typeof sourceIdentitySchema>;
 export type ArtifactIdentity = z.infer<typeof artifactIdentitySchema>;
 export type AppArchiveCleanupStatus = z.infer<typeof appArchiveCleanupStatusSchema>;
@@ -949,68 +889,33 @@ export type GetAppDeploymentInstructionsRequest = z.infer<
 export type GetAppDeploymentInstructionsResponse = z.infer<
   typeof getAppDeploymentInstructionsResponseSchema
 >;
-export type AppRouteResolutionResponse = z.infer<
-  typeof appRouteResolutionResponseSchema
->;
-export type PrepareSourceRepositoryRequest = z.infer<
-  typeof prepareSourceRepositoryRequestSchema
->;
-export type PrepareSourceRepositoryResponse = z.infer<
-  typeof prepareSourceRepositoryResponseSchema
->;
+export type AppRouteResolutionResponse = z.infer<typeof appRouteResolutionResponseSchema>;
+export type PrepareSourceRepositoryRequest = z.infer<typeof prepareSourceRepositoryRequestSchema>;
+export type PrepareSourceRepositoryResponse = z.infer<typeof prepareSourceRepositoryResponseSchema>;
 export type MintSourceRepositoryCredentialRequest = z.infer<
   typeof mintSourceRepositoryCredentialRequestSchema
 >;
 export type MintSourceRepositoryCredentialResponse = z.infer<
   typeof mintSourceRepositoryCredentialResponseSchema
 >;
-export type SimulateSourcePushRequest = z.infer<
-  typeof simulateSourcePushRequestSchema
->;
-export type SimulateSourcePushResponse = z.infer<
-  typeof simulateSourcePushResponseSchema
->;
 export type DiagnosticMetadata = z.infer<typeof diagnosticMetadataSchema>;
-export type MockArtifactsPushEvent = z.infer<typeof mockArtifactsPushEventSchema>;
 export type ArtifactsRepoPushedEvent = z.infer<typeof artifactsRepoPushedEventSchema>;
-export type EnqueueMockArtifactsPushRequest = z.infer<
-  typeof enqueueMockArtifactsPushRequestSchema
->;
-export type EnqueueMockArtifactsPushResponse = z.infer<
-  typeof enqueueMockArtifactsPushResponseSchema
->;
-export type FindBuildAttemptBySourceRequest = z.infer<
-  typeof findBuildAttemptBySourceRequestSchema
->;
+export type FindBuildAttemptBySourceRequest = z.infer<typeof findBuildAttemptBySourceRequestSchema>;
 export type FindBuildAttemptBySourceResponse = z.infer<
   typeof findBuildAttemptBySourceResponseSchema
 >;
-export type GetBuildSessionSnapshotRequest = z.infer<
-  typeof getBuildSessionSnapshotRequestSchema
->;
-export type GetBuildSessionSnapshotResponse = z.infer<
-  typeof getBuildSessionSnapshotResponseSchema
->;
-export type GetCurrentBuildForAppRequest = z.infer<
-  typeof getCurrentBuildForAppRequestSchema
->;
-export type GetCurrentBuildForAppResponse = z.infer<
-  typeof getCurrentBuildForAppResponseSchema
->;
+export type GetBuildSessionSnapshotRequest = z.infer<typeof getBuildSessionSnapshotRequestSchema>;
+export type GetBuildSessionSnapshotResponse = z.infer<typeof getBuildSessionSnapshotResponseSchema>;
+export type GetCurrentBuildForAppRequest = z.infer<typeof getCurrentBuildForAppRequestSchema>;
+export type GetCurrentBuildForAppResponse = z.infer<typeof getCurrentBuildForAppResponseSchema>;
 export type PlatformOverviewHorizon = z.infer<typeof platformOverviewHorizonSchema>;
-export type GetPlatformOverviewRequest = z.infer<
-  typeof getPlatformOverviewRequestSchema
->;
+export type GetPlatformOverviewRequest = z.infer<typeof getPlatformOverviewRequestSchema>;
 export type PlatformBuildSummary = z.infer<typeof platformBuildSummarySchema>;
 export type PlatformBuildRow = z.infer<typeof platformBuildRowSchema>;
 export type PlatformUserSummary = z.infer<typeof platformUserSummarySchema>;
-export type GetPlatformOverviewResponse = z.infer<
-  typeof getPlatformOverviewResponseSchema
->;
+export type GetPlatformOverviewResponse = z.infer<typeof getPlatformOverviewResponseSchema>;
 export type QueryAppDatabaseRequest = z.infer<typeof queryAppDatabaseRequestSchema>;
-export type QueryAppDatabaseStatementResult = z.infer<
-  typeof queryAppDatabaseStatementResultSchema
->;
+export type QueryAppDatabaseStatementResult = z.infer<typeof queryAppDatabaseStatementResultSchema>;
 export type QueryAppDatabaseResponse = z.infer<typeof queryAppDatabaseResponseSchema>;
 export type ApproveBuildRequest = z.infer<typeof approveBuildRequestSchema>;
 export type ApproveBuildResponse = z.infer<typeof approveBuildResponseSchema>;
@@ -1020,15 +925,11 @@ export type QuotaUsageDimension = z.infer<typeof quotaUsageDimensionSchema>;
 export type GetTenantQuotaUsageRequest = z.infer<typeof getTenantQuotaUsageRequestSchema>;
 export type GetTenantQuotaUsageResponse = z.infer<typeof getTenantQuotaUsageResponseSchema>;
 export type TenantAiUsageHorizon = z.infer<typeof tenantAiUsageHorizonSchema>;
-export type GetTenantAiUsageMetricsRequest = z.infer<
-  typeof getTenantAiUsageMetricsRequestSchema
->;
+export type GetTenantAiUsageMetricsRequest = z.infer<typeof getTenantAiUsageMetricsRequestSchema>;
 export type TenantAiUsageSummary = z.infer<typeof tenantAiUsageSummarySchema>;
 export type TenantAiUsageApp = z.infer<typeof tenantAiUsageAppSchema>;
 export type TenantAiUsageModel = z.infer<typeof tenantAiUsageModelSchema>;
-export type GetTenantAiUsageMetricsResponse = z.infer<
-  typeof getTenantAiUsageMetricsResponseSchema
->;
+export type GetTenantAiUsageMetricsResponse = z.infer<typeof getTenantAiUsageMetricsResponseSchema>;
 export type AppLogEntry = z.infer<typeof appLogEntrySchema>;
 export type GetAppLogsRequest = z.infer<typeof getAppLogsRequestSchema>;
 export type GetAppLogsResponse = z.infer<typeof getAppLogsResponseSchema>;

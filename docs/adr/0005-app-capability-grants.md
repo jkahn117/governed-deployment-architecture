@@ -134,8 +134,7 @@ shared backend rather than N dedicated resources, the pattern is:
   `this.ctx.props.appId` without cryptographic verification. Tenant code in
   `src/` has no access to `ctx.props` and no way to override it. This is the
   standard identity mechanism for all gatekeeper-pattern capabilities (first
-  applied in ADR-0007). The `resourceRef` field on `CapabilityGrant` (section
-  2) for gatekeeper capabilities therefore stores `appId` directly — no
+  applied in ADR-0007). The `resourceRef` field on `CapabilityGrant` (section 2) for gatekeeper capabilities therefore stores `appId` directly — no
   opaque credential needs to be minted or rotated.
 - Quota is enforced **inside the gatekeeper Worker**, not solely relied on from
   the shared backend. This matters concretely for AI Gateway: it supports

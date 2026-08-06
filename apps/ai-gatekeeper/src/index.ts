@@ -1,4 +1,5 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
+
 import { type AllowedAiModel, isAllowedAiModel } from "./models.js";
 
 const DEFAULT_AI_GATEWAY_ID = "default";
@@ -20,9 +21,7 @@ type AiQuotaUsage = {
   limit: number;
 };
 
-type QuotaReservation =
-  | { ok: true; usage: AiQuotaUsage }
-  | { ok: false; usage: AiQuotaUsage };
+type QuotaReservation = { ok: true; usage: AiQuotaUsage } | { ok: false; usage: AiQuotaUsage };
 
 type QuotaRow = {
   id: number;
@@ -113,9 +112,9 @@ export class AiQuotaObject extends DurableObject<Env> {
   }
 
   private readUsage(): AiQuotaUsage | undefined {
-    const row = this.ctx.storage.sql.exec<QuotaRow>(
-      "SELECT id, appId, tenantId, used, requestLimit FROM quota WHERE id = 1",
-    ).one();
+    const row = this.ctx.storage.sql
+      .exec<QuotaRow>("SELECT id, appId, tenantId, used, requestLimit FROM quota WHERE id = 1")
+      .one();
 
     if (row === undefined) {
       return undefined;
@@ -186,11 +185,7 @@ export class AiGatekeeperEntrypoint extends WorkerEntrypoint<Env, AiGatekeeperPr
         errorCode: "quota_exceeded",
       });
 
-      throw new AiGatekeeperError(
-        "quota_exceeded",
-        "AI request quota exceeded",
-        reservation.usage,
-      );
+      throw new AiGatekeeperError("quota_exceeded", "AI request quota exceeded", reservation.usage);
     }
 
     emitAiMetric(this.env, {
@@ -283,7 +278,10 @@ export class AiGatekeeperEntrypoint extends WorkerEntrypoint<Env, AiGatekeeperPr
     const appId = this.ctx.props.appId;
 
     if (typeof appId !== "string" || appId.trim() === "") {
-      throw new AiGatekeeperError("missing_app_identity", "AI service binding is missing appId props");
+      throw new AiGatekeeperError(
+        "missing_app_identity",
+        "AI service binding is missing appId props",
+      );
     }
 
     return appId;
@@ -354,12 +352,14 @@ function emitAiMetric(env: Env, event: AiMetricEvent): void {
   } catch (error) {
     // Metrics are reporting-only; quota enforcement and AI forwarding must not
     // fail because the shared WAE dataset is unavailable or rejects a row.
-    console.warn(JSON.stringify({
-      message: "failed to emit AI usage metric",
-      error: error instanceof Error ? error.message : String(error),
-      appId: event.appId,
-      metricName: event.metricName,
-    }));
+    console.warn(
+      JSON.stringify({
+        message: "failed to emit AI usage metric",
+        error: error instanceof Error ? error.message : String(error),
+        appId: event.appId,
+        metricName: event.metricName,
+      }),
+    );
   }
 }
 
@@ -403,9 +403,23 @@ function extractLlama31FastTokenUsage(output: unknown): AiTokenUsage | undefined
     return undefined;
   }
 
-  const inputTokens = readNonNegativeNumber(output.usage.prompt_tokens);
-  const outputTokens = readNonNegativeNumber(output.usage.completion_tokens);
-  const totalTokens = readNonNegativeNumber(output.usage.total_tokens);
+  // Workers AI responses have used both the OpenAI-compatible names and the
+  // current input/output names. Keep reporting tolerant across deployments.
+  const inputTokens =
+    readNonNegativeNumber(output.usage.input_tokens) ??
+    readNonNegativeNumber(output.usage.prompt_tokens);
+  const reportedTotalTokens = readNonNegativeNumber(output.usage.total_tokens);
+  const outputTokens =
+    readNonNegativeNumber(output.usage.output_tokens) ??
+    readNonNegativeNumber(output.usage.completion_tokens) ??
+    (inputTokens !== undefined && reportedTotalTokens !== undefined
+      ? Math.max(0, reportedTotalTokens - inputTokens)
+      : undefined);
+  const totalTokens =
+    reportedTotalTokens ??
+    (inputTokens !== undefined && outputTokens !== undefined
+      ? inputTokens + outputTokens
+      : undefined);
 
   if (inputTokens === undefined || outputTokens === undefined || totalTokens === undefined) {
     return undefined;

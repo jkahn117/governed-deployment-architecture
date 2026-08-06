@@ -96,8 +96,8 @@ The process of moving local source into the app's control-plane managed source
 repository. For the prototype, source submission should happen through Git push
 to Cloudflare Artifacts rather than source archive upload.
 
-Artifacts push events can trigger control-plane automation through Cloudflare
-Queues event subscriptions.
+Artifacts push events trigger the canonical Workflow through one namespace-wide
+direct event trigger.
 
 For the prototype, only pushes to the app's configured deploy branch trigger
 canonical builds. Other repository events do not start builds.
@@ -106,8 +106,8 @@ canonical builds. Other repository events do not start builds.
 
 The Git branch on the app's Artifacts source repository that triggers canonical
 builds and deployment. In the prototype, each app has one deploy branch. A
-successful push to this branch starts a build through the Artifacts event and
-Queues path; successful builds become preview-ready and require human approval
+successful push to this branch starts a build through the direct Artifacts event
+trigger; successful builds become preview-ready and require human approval
 before promotion to the single production deployment target.
 
 ## Source Repository Credential
@@ -182,10 +182,10 @@ allow the control plane to create an immutable `AppVersion`.
 Build attempts are started by Artifacts `pushed` events. The prototype avoids a
 separate explicit deployment-start operation so Git push to the app's deploy
 branch remains the single build trigger. The control plane deduplicates repeated
-queue deliveries by app id and source identity.
+event deliveries by app id and source identity.
 
-For the prototype, build attempts are orchestrated by Cloudflare Workflows after
-Artifacts events are delivered through Cloudflare Queues.
+For the prototype, a namespace-wide Artifacts event trigger starts the Cloudflare
+Workflow that orchestrates each build attempt.
 
 ## Build Session
 

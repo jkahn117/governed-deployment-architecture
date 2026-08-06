@@ -107,7 +107,7 @@ The skills tell the model how to stay inside the supported static-app starter co
 3. The model reads deployment instructions and prepares the source repository. Preparation returns the first short-lived credential. For an existing repo or an expired token, the model mints a fresh credential instead.
 4. The model clones the platform-seeded starter, edits it within the template contract, and may run a local build for feedback. The server-side build remains canonical.
 5. The model commits and pushes through the short-lived Artifacts credential without storing it in Git configuration.
-6. The push event reaches the control-plane Queue. The model uses `find_build_attempt_by_source` and `watch_build` to discover the resulting build and follow it to preview-ready.
+6. The push event starts the canonical Workflow through the namespace-wide direct trigger. The model uses `find_build_attempt_by_source` and `watch_build` to discover the resulting build and follow it to preview-ready.
 7. The model reports the app id, build attempt id, preview URL, and dashboard URL, then stops for human review.
 8. After the human approves and resumes or re-prompts the model, it reads deployment instructions until the active deployment appears and reports the public URL.
 
@@ -119,18 +119,7 @@ The HTTP operation `approveBuild` is intentionally excluded from the MCP tool su
 
 ## App Event Wiring
 
-Source repository preparation provisions the Artifacts repo push-event wiring automatically after the prepared repository coordinates are saved. Preparation reports success only after the subscription is confirmed. Missing configuration or an account API failure returns a retryable `503`; rerunning preparation reuses the durable repository coordinates and completes the missing wiring.
-
-Do not make the end user reason through queue subscription setup during the demo. If event wiring is missing, confirm the deployed control plane has `CONTROL_PLANE_ACCOUNT_ID`, `CONTROL_PLANE_API_TOKEN` with the Queue and event subscription permissions described in `docs/deployment.md`, and the correct `ARTIFACTS_PUSH_QUEUE_NAME`. Then inspect the control-plane subscription logs.
-
-As an operator repair path when automatic setup fails repeatedly, try the helper below. The pinned Wrangler does not currently expose `artifacts.repo` as a supported subscription source, so the helper may direct you to the dashboard:
-
-```sh
-pnpm --filter @gda/control-plane run ensure:artifacts-push-subscription -- \
-  --repository-name <repository-name>
-```
-
-If Wrangler does not support the source yet, create the subscription in the dashboard or use the real Artifacts event smoke from `docs/deployment.md` to validate the event path directly.
+The namespace-wide `cf.artifacts.repo.pushed` Workflow trigger is deployment configuration, not per-app state. If a push does not start a build, inspect the native Workflow instances and control-plane logs, then use the real Artifacts event smoke from `docs/deployment.md` to validate the event path directly.
 
 ## Troubleshooting
 
@@ -146,7 +135,7 @@ Expected unauthenticated result: `401 Unauthorized` with a `WWW-Authenticate` he
 
 ### Build Not Starting
 
-If Git push succeeds but no build appears, the app repository probably does not have push-event wiring yet. Repair the subscription, then push a new commit so a fresh `pushed` event is emitted.
+If Git push succeeds but no build appears, confirm the namespace-wide `cf.artifacts.repo.pushed` Workflow trigger is deployed, then inspect native Workflow instances and control-plane logs. Push a new commit after repairing the trigger so a fresh event is emitted.
 
 ### Dashboard Approval Is Unauthorized
 

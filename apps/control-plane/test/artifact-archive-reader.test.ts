@@ -1,24 +1,31 @@
 import { gzipSync } from "node:zlib";
+
 import { describe, expect, it } from "vitest";
 
 import { readTarGzipArtifactArchive } from "../src/platforms/deploy/artifact-archive-reader.js";
 
 describe("readTarGzipArtifactArchive", () => {
   it("expands gzip-compressed tar file entries", async () => {
-    const archive = gzipSync(Buffer.from(createTar([
-      { path: "./index.html", content: "<h1>Hello</h1>" },
-      { path: "assets/app.js", content: "console.log('hello');" },
-    ])));
+    const archive = gzipSync(
+      Buffer.from(
+        createTar([
+          { path: "./index.html", content: "<h1>Hello</h1>" },
+          { path: "assets/app.js", content: "console.log('hello');" },
+        ]),
+      ),
+    );
 
     const files = await readTarGzipArtifactArchive({
       contentType: "application/gzip",
       bytes: new Uint8Array(archive),
     });
 
-    expect(files.map((file) => ({
-      path: file.path,
-      text: new TextDecoder().decode(file.bytes),
-    }))).toEqual([
+    expect(
+      files.map((file) => ({
+        path: file.path,
+        text: new TextDecoder().decode(file.bytes),
+      })),
+    ).toEqual([
       { path: "/index.html", text: "<h1>Hello</h1>" },
       { path: "/assets/app.js", text: "console.log('hello');" },
     ]);

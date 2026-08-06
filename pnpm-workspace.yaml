@@ -3,10 +3,10 @@ packages:
   - "packages/*"
   - "templates/*"
 catalog:
-  wrangler: ^4.114.0
+  wrangler: ^4.118.0
 allowBuilds:
-  '@google/genai': false
-  '@mongodb-js/zstd': false
+  "@google/genai": false
+  "@mongodb-js/zstd": false
   core-js-pure: false
   esbuild: false
   node-liblzma: false
@@ -23,10 +23,11 @@ overrides:
   sharp: 0.35.3
 minimumReleaseAgeExclude:
   - vinext@0.1.0
-  - '@cloudflare/workers-types@4.20260621.1'
+  - "@cloudflare/workers-types@4.20260621.1"
   - miniflare@4.20260710.0
   - wrangler@4.111.0
   - hono@4.12.32
-  - '@cloudflare/vite-plugin@1.47.0'
+  - "@cloudflare/vite-plugin@1.47.0"
   - miniflare@4.20260722.0
   - wrangler@4.114.0
+  - wrangler@4.118.0

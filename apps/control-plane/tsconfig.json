@@ -1,7 +1,12 @@
 {
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "exactOptionalPropertyTypes": false,
+    "noImplicitOverride": false,
+    "noUncheckedIndexedAccess": false,
     "types": ["node"]
   },
-  "include": ["src/**/*.ts", "test/**/*.ts", "smoke/**/*.ts"]
+  "include": ["src/**/*.ts", "test/**/*.ts"]
 }

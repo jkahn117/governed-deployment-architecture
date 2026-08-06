@@ -94,9 +94,9 @@ Use the platform control plane for every hosted deployment operation.
 5. Request deployment instructions and inspect
    `needsSourceRepositoryPreparation` before preparing source access.
 6. Prepare the source repository only when deployment instructions say it is
-    needed, and wait for preparation to complete before pushing.
+   needed, and wait for preparation to complete before pushing.
 7. If the repository is already prepared but no usable write token is available,
-    mint a fresh short-lived credential instead of re-running preparation.
+   mint a fresh short-lived credential instead of re-running preparation.
 8. Before the first live Git push for a prepared repository, ensure the caller or
    workflow has handled any external Artifacts event-subscription prerequisites.
 9. Clone or reuse the prepared repository **with the credential already in hand**.
@@ -142,10 +142,11 @@ Use the platform control plane for every hosted deployment operation.
    short-lived credential. Never put the token in the remote URL, `.git/config`,
    shell history, logs, or summaries. If a command fails, remove the temp
    credential directory before retrying.
+
 10. Make static-app source changes only under editable paths reported by
-   `list_templates` (typically `app/` and `public/`), commit, and push to the
-   deploy branch. Capture the pushed commit SHA. Do not rename the app slug;
-   repository names returned by source preparation are not public app routes.
+    `list_templates` (typically `app/` and `public/`), commit, and push to the
+    deploy branch. Capture the pushed commit SHA. Do not rename the app slug;
+    repository names returned by source preparation are not public app routes.
 11. Poll `find_build_attempt_by_source` or use `watch_build` for that commit.
 12. If the canonical build fails, report the failure and stop; no production
     deployment advances.

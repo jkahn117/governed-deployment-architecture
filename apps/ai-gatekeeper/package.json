@@ -2,8 +2,8 @@
   "name": "@gda/ai-gatekeeper",
   "version": "0.1.0",
   "private": true,
-  "type": "module",
   "description": "Governed AI inference gatekeeper Worker for tenant app service bindings.",
+  "type": "module",
   "types": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts"

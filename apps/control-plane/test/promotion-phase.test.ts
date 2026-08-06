@@ -1,4 +1,3 @@
-import { describe, expect, it } from "vitest";
 import type {
   App,
   ArtifactDeployTarget,
@@ -13,11 +12,13 @@ import {
   workerAppStarterTemplateId,
   workerAppStarterTemplateVersionId,
 } from "@gda/template-registry";
-import type { BuildRunner } from "../src/platforms/build-runner/build-runner.js";
-import type { BuildSessionObjectStub } from "../src/bindings.js";
+import { describe, expect, it } from "vitest";
+
 import { executePromotion } from "../src/builds/promotion-phase.js";
-import type { Deployer } from "../src/platforms/deploy/deployer.js";
+import type { BuildSessionObjectStub } from "../src/compose.js";
 import { createAppCapabilities } from "../src/platforms/app-capabilities.js";
+import { createStubReviewSandboxManager } from "../src/platforms/ci/review-sandbox-manager.js";
+import type { Deployer } from "../src/platforms/deploy/deployer.js";
 import {
   createInMemoryControlPlaneRepository,
   type ControlPlaneRepository,
@@ -72,7 +73,7 @@ const failurePoints = [
   "terminal-completed",
 ] as const;
 
-type FailurePoint = typeof failurePoints[number];
+type FailurePoint = (typeof failurePoints)[number];
 
 describe("retry-safe App Version promotion", () => {
   it.each(failurePoints)(
@@ -111,13 +112,14 @@ describe("retry-safe App Version promotion", () => {
         purge: 1,
         cleanup: 1,
       });
-      await expect(fixture.durableRepository.listBuildProgressEvents(buildAttemptId))
-        .resolves.toEqual([
-          expect.objectContaining({
-            id: `build_event_${buildAttemptId}_promoted`,
-            status: "completed",
-          }),
-        ]);
+      await expect(
+        fixture.durableRepository.listBuildProgressEvents(buildAttemptId),
+      ).resolves.toEqual([
+        expect.objectContaining({
+          id: `build_event_${buildAttemptId}_promoted`,
+          status: "completed",
+        }),
+      ]);
     },
   );
 
@@ -194,8 +196,9 @@ describe("retry-safe App Version promotion", () => {
       },
     };
 
-    await expect(executePromotion({ ...fixture.input, repository }))
-      .rejects.toThrow("promotion app is archived");
+    await expect(executePromotion({ ...fixture.input, repository })).rejects.toThrow(
+      "promotion app is archived",
+    );
     await expect(fixture.durableRepository.getApp(appId)).resolves.toMatchObject({
       status: "archived",
       capabilityGrants: [],
@@ -349,26 +352,9 @@ async function createPromotionFixture(
       failAfter("deployment-record");
     },
   };
-  const runner: BuildRunner = {
-    async checkoutAndInstall() {
-      throw new Error("promotion must not rebuild");
-    },
-    async build() {
-      throw new Error("promotion must not rebuild");
-    },
-    async publishArtifact() {
-      throw new Error("promotion must not rebuild");
-    },
-    async run() {
-      throw new Error("promotion must not rebuild");
-    },
-    async servePreview() {
-      throw new Error("promotion must not re-serve preview");
-    },
-    async readArtifactArchive() {
-      throw new Error("promotion must not reread the artifact archive");
-    },
-    async cleanup() {
+  const reviewSandboxManager = {
+    ...createStubReviewSandboxManager(),
+    async destroy() {
       effects.cleanup += 1;
     },
   };
@@ -383,9 +369,7 @@ async function createPromotionFixture(
       };
     },
   };
-  const deployerForTarget = async (
-    deployTarget: ArtifactDeployTarget,
-  ): Promise<Deployer> => {
+  const deployerForTarget = async (deployTarget: ArtifactDeployTarget): Promise<Deployer> => {
     requestedDeployTargets.push(deployTarget);
     return deployer;
   };
@@ -428,7 +412,7 @@ async function createPromotionFixture(
     input: {
       repository,
       buildSession: sessionObject,
-      runner,
+      reviewSandboxManager,
       deployerForTarget,
       appCapabilities,
       appRouteCacheInvalidator: {
@@ -465,20 +449,26 @@ function readPromotionIdentities(buildAttempt: BuildAttempt | undefined) {
   };
 }
 
-function readPromotion(buildAttempt: BuildAttempt | undefined): {
-  policyDecisionId: string;
-  appVersionId: string;
-  deploymentId: string;
-  lastCompletedStage: string;
-} | undefined {
-  return (buildAttempt as BuildAttempt & {
-    promotion?: {
+function readPromotion(buildAttempt: BuildAttempt | undefined):
+  | {
       policyDecisionId: string;
       appVersionId: string;
       deploymentId: string;
       lastCompletedStage: string;
-    };
-  } | undefined)?.promotion;
+    }
+  | undefined {
+  return (
+    buildAttempt as
+      | (BuildAttempt & {
+          promotion?: {
+            policyDecisionId: string;
+            appVersionId: string;
+            deploymentId: string;
+            lastCompletedStage: string;
+          };
+        })
+      | undefined
+  )?.promotion;
 }
 
 function createSessionObject(): BuildSessionObjectStub {
@@ -493,7 +483,11 @@ function createSessionObject(): BuildSessionObjectStub {
       }
     },
     async getSnapshot() {
-      return { buildAttempt: undefined, buildSession: undefined, buildEvents: [...events.values()] };
+      return {
+        buildAttempt: undefined,
+        buildSession: undefined,
+        buildEvents: [...events.values()],
+      };
     },
   };
 }

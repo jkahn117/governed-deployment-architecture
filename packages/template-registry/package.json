@@ -2,8 +2,8 @@
   "name": "@gda/template-registry",
   "version": "0.1.0",
   "private": true,
-  "type": "module",
   "description": "Prototype template catalog seeded with platform-owned supported application shapes.",
+  "type": "module",
   "types": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts"

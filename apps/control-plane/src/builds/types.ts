@@ -1,16 +1,20 @@
 import type { CanonicalBuildWorkflowPayload } from "@gda/build-lifecycle";
-import type { App, ArtifactIdentity, BuildAttempt, BuildSession, EditablePath, Template, TemplateVersion } from "@gda/contracts";
-import type { ArtifactStore } from "../platforms/artifact-store.js";
-import type { ArtifactsManager } from "../platforms/artifacts/artifacts-manager.js";
 import type {
-  BuildRunInput,
-  BuildRunner,
-  BuildSourceSelection,
-} from "../platforms/build-runner/build-runner.js";
+  App,
+  ArtifactIdentity,
+  BuildAttempt,
+  BuildSession,
+  EditablePath,
+  Template,
+  TemplateVersion,
+} from "@gda/contracts";
+
 import type { BuildSessionObjectStub } from "../compose.js";
+import type { AppCapabilities } from "../platforms/app-capabilities.js";
+import type { ArtifactStore } from "../platforms/artifact-store.js";
+import type { ReviewSandboxManager } from "../platforms/ci/review-sandbox-manager.js";
 import type { DeployerForTarget } from "../platforms/deploy/deployer.js";
 import type { ControlPlaneRepository } from "../platforms/repository/repository.js";
-import type { AppCapabilities } from "../platforms/app-capabilities.js";
 
 /**
  * Build phase result checkpointed by the Workflow before human approval.
@@ -34,10 +38,20 @@ export type ExecuteBuildResult =
 export type ExecuteBuildInput = {
   repository: ControlPlaneRepository;
   buildSession: BuildSessionObjectStub;
-  runner: BuildRunner;
   artifactStore: ArtifactStore;
-  artifactsManager?: ArtifactsManager;
+  reviewSandboxManager: ReviewSandboxManager;
   payload: CanonicalBuildWorkflowPayload & { workflowInstanceId: string };
+};
+
+/** Immutable Artifacts source coordinates used by the governed CI runners. */
+export type BuildSourceSelection = {
+  kind: "artifacts-checkout";
+  templateId: string;
+  templateVersionId: string;
+  remoteUrl: string;
+  beforeCommitSha: string;
+  afterCommitSha: string;
+  editablePaths: string[];
 };
 
 /**
@@ -49,7 +63,8 @@ export type BuildCheckoutHandoff = {
   sandboxName: string;
   workspaceDir: string;
   sourceSelection: BuildSourceSelection;
-  runnerInput: BuildRunInput;
+  buildCommand: string;
+  outputDirectory: string;
   templateId: string;
   templateVersionId: string;
   allowedEditablePaths: EditablePath[];
@@ -69,9 +84,8 @@ export type BuildPreviewHandoff = BuildPublishHandoff & {
 export type BuildPhaseContext = {
   repository: ControlPlaneRepository;
   sessionObject: BuildSessionObjectStub;
-  runner: BuildRunner;
   artifactStore: ArtifactStore;
-  artifactsManager?: ArtifactsManager;
+  reviewSandboxManager: ReviewSandboxManager;
   payload: CanonicalBuildWorkflowPayload & { workflowInstanceId: string };
   appRecord: App;
   template: Template;
@@ -90,12 +104,13 @@ export type AppRouteCacheInvalidator = {
 export type ExecutePromotionInput = {
   repository: ControlPlaneRepository;
   buildSession: BuildSessionObjectStub;
-  runner: BuildRunner;
   // Resolver, not a deployer: promotion picks the adapter from the app
   // template's declared deploy target (assets-only vs. module worker + D1).
   deployerForTarget: DeployerForTarget;
-  appCapabilities?: AppCapabilities;
+  appCapabilities: AppCapabilities;
   appRouteCacheInvalidator?: AppRouteCacheInvalidator;
+  /** Sole authority for retained review-sandbox cleanup. */
+  reviewSandboxManager: ReviewSandboxManager;
   payload: CanonicalBuildWorkflowPayload & { workflowInstanceId: string };
   buildResult: Extract<ExecuteBuildResult, { status: "preview-ready" }>;
 };

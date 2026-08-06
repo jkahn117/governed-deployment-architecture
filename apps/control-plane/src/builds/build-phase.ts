@@ -12,6 +12,7 @@ import {
 import type { EditablePath, PolicyDecision } from "@gda/contracts";
 import { alwaysEditablePaths, evaluateSourceChangePolicy } from "@gda/policy";
 import { evaluateArtifactContract, templateVersions, templates } from "@gda/template-registry";
+
 import { prototypeQuotaLimits } from "../config.js";
 import { createId } from "../lib.js";
 import {
@@ -19,7 +20,8 @@ import {
   persistBuildAttemptTransition,
 } from "./build-attempt-transition.js";
 import { createBuildEventWriter } from "./build-event-writer.js";
-import { createBuildSourceSelection } from "./source-selection.js";
+import { resolveComparisonSha } from "./ci-facts.js";
+import { destroyBuildExecutionState } from "./destroy-build-execution-state.js";
 import type {
   BuildCheckoutHandoff,
   BuildPhaseContext,
@@ -33,9 +35,15 @@ import type {
  * Build phase step helpers for the canonical build Workflow.
  *
  * Each export maps to a Workflow `step.do` (or pure orchestration gate). Setup
- * lives inside checkout+install. Contract evaluation and artifact store writes
- * stay orchestration concerns — not BuildRunner methods. Thin `executeBuild`
- * remains for expand-phase tests and callers that still invoke the full path.
+ * Contract evaluation and artifact-store writes stay under control-plane
+ * orchestration while official CI runners own checkout, install, and build.
+ *
+ * Worker-app and static-app share this path under ADR-0009: one direct intake,
+ * claim, exact checkout, source-policy, template artifact contract, and
+ * archive-before-preview-ready. There is no second worker intake. Kind-specific
+ * surface is the template contract (`_worker.js` + migrations vs assets-only)
+ * and preview-server runtime validation for worker modules — not a fork of
+ * governance or custody (ADR-0002).
  */
 
 type StageEvent = {
@@ -45,10 +53,14 @@ type StageEvent = {
 };
 
 /** Loads app/template/attempt context used by every build-phase step. */
-export async function loadBuildPhaseContext(
-  input: ExecuteBuildInput,
-): Promise<BuildPhaseContext> {
-  const { repository, buildSession: sessionObject, runner, artifactStore, payload } = input;
+async function loadBuildPhaseContext(input: ExecuteBuildInput): Promise<BuildPhaseContext> {
+  const {
+    repository,
+    buildSession: sessionObject,
+    artifactStore,
+    reviewSandboxManager,
+    payload,
+  } = input;
   const now = payload.now;
 
   const appRecord = await repository.getApp(payload.appId);
@@ -95,9 +107,8 @@ export async function loadBuildPhaseContext(
   return {
     repository,
     sessionObject,
-    runner,
     artifactStore,
-    ...(input.artifactsManager !== undefined ? { artifactsManager: input.artifactsManager } : {}),
+    reviewSandboxManager,
     payload,
     appRecord,
     template,
@@ -106,47 +117,6 @@ export async function loadBuildPhaseContext(
     buildSession,
     now,
   };
-}
-
-/**
- * If the durable attempt already reached preview-ready, return that checkpoint
- * instead of rebuilding (Workflow step retry after side effects landed).
- */
-export function readPreviewReadyCheckpoint(
-  context: BuildPhaseContext,
-): Extract<ExecuteBuildResult, { status: "preview-ready" }> | undefined {
-  const { buildAttempt } = context;
-  if (buildAttempt.artifactIdentity === undefined || buildAttempt.previewExpiresAt === undefined) {
-    return undefined;
-  }
-
-  return {
-    status: "preview-ready",
-    artifactIdentity: buildAttempt.artifactIdentity,
-    previewUrl: buildAttempt.previewUrl,
-    previewExpiresAt: buildAttempt.previewExpiresAt,
-  };
-}
-
-/** Persists a no-op preview-ready transition when short-circuiting a retry. */
-export async function emitPreviewReadyReplay(
-  context: BuildPhaseContext,
-  checkpoint: Extract<ExecuteBuildResult, { status: "preview-ready" }>,
-): Promise<void> {
-  await persistBuildAttemptTransition({
-    repository: context.repository,
-    sessionObject: context.sessionObject,
-    transition: "preview-ready",
-    buildAttempt: context.buildAttempt,
-    buildSession: context.buildSession,
-    createEvent: ({ id, sequence }) => createPreviewReadyEvent({
-      id,
-      buildAttemptId: context.payload.buildAttemptId,
-      sequence,
-      previewUrl: checkpoint.previewUrl ?? "(no preview - stub runner)",
-      now: context.now,
-    }),
-  });
 }
 
 async function createOnStage(context: BuildPhaseContext) {
@@ -159,23 +129,24 @@ async function createOnStage(context: BuildPhaseContext) {
   return {
     eventWriter,
     onStage: async (stageEvent: StageEvent) => {
-      const event = stageEvent.status === "failed"
-        ? createBuildStageFailureEvent({
-          buildAttemptId: context.payload.buildAttemptId,
-          stage: stageEvent.stage,
-          eventId: createId("build_event"),
-          sequence: eventWriter.nextSequence(),
-          message: stageEvent.message ?? `stage ${stageEvent.stage} failed`,
-          now: context.now,
-        })
-        : createBuildStageProgressEvent({
-          buildAttemptId: context.payload.buildAttemptId,
-          stage: stageEvent.stage,
-          status: stageEvent.status,
-          eventId: createId("build_event"),
-          sequence: eventWriter.nextSequence(),
-          now: context.now,
-        });
+      const event =
+        stageEvent.status === "failed"
+          ? createBuildStageFailureEvent({
+              buildAttemptId: context.payload.buildAttemptId,
+              stage: stageEvent.stage,
+              eventId: createId("build_event"),
+              sequence: eventWriter.nextSequence(),
+              message: stageEvent.message ?? `stage ${stageEvent.stage} failed`,
+              now: context.now,
+            })
+          : createBuildStageProgressEvent({
+              buildAttemptId: context.payload.buildAttemptId,
+              stage: stageEvent.stage,
+              status: stageEvent.status,
+              eventId: createId("build_event"),
+              sequence: eventWriter.nextSequence(),
+              now: context.now,
+            });
       await eventWriter.append(event);
     },
   };
@@ -184,21 +155,20 @@ async function createOnStage(context: BuildPhaseContext) {
 /**
  * Terminal funnel for build-phase failures that will not be Workflow-retried
  * (or after retry exhaustion handled by the outer Workflow catch). Cleans up
- * the sandbox and marks the BuildAttempt failed.
+ * ephemeral review-sandbox execution state (`previewSandboxName` operational
+ * handle) and marks the BuildAttempt failed. Does not touch ArtifactStore —
+ * failed builds never establish durable artifact custody.
  */
 export async function failBuild(
   context: BuildPhaseContext,
   sandboxName: string | undefined,
   failureMessage: string,
 ): Promise<Extract<ExecuteBuildResult, { status: "failed" }>> {
-  if (sandboxName !== undefined) {
-    await context.runner.cleanup({
-      buildId: context.payload.buildAttemptId,
-      sandboxName,
-    });
-  } else {
-    await context.runner.cleanup(context.payload.buildAttemptId);
-  }
+  await destroyBuildExecutionState({
+    buildId: context.payload.buildAttemptId,
+    sandboxName,
+    reviewSandboxManager: context.reviewSandboxManager,
+  });
 
   const failed = createFailedBuildUpdate({
     buildAttempt: context.buildAttempt,
@@ -212,48 +182,46 @@ export async function failBuild(
     transition: "failed",
     buildAttempt: failed.buildAttempt,
     buildSession: failed.buildSession,
-    createEvent: ({ id, sequence }) => createTerminalFailureEvent({
-      id,
-      buildAttemptId: failed.buildAttempt.id,
-      sequence,
-      message: failureMessage,
-      now: context.now,
-    }),
+    createEvent: ({ id, sequence }) =>
+      createTerminalFailureEvent({
+        id,
+        buildAttemptId: failed.buildAttempt.id,
+        sequence,
+        message: failureMessage,
+        now: context.now,
+      }),
   });
   return { status: "failed", failureMessage };
 }
 
-/**
- * Workflow step: setup + checkout + source-change policy + validate-template + install.
- * Returns typed handoff for later steps, or a failed build result.
- */
-export async function runCheckoutAndInstallStep(
-  input: ExecuteBuildInput,
-): Promise<BuildCheckoutHandoff | ExecuteBuildResult> {
+/** Prepares durable running state and source metadata before the first CI runner. */
+export async function prepareCiBuildStep(input: ExecuteBuildInput): Promise<BuildCheckoutHandoff> {
   const context = await loadBuildPhaseContext(input);
-
-  const checkpoint = readPreviewReadyCheckpoint(context);
-  if (checkpoint !== undefined) {
-    await emitPreviewReadyReplay(context, checkpoint);
-    return checkpoint;
-  }
-
   const allowedEditablePaths = createAllowedEditablePaths(context.templateVersion.editablePaths);
-  const sourceSelection = await createBuildSourceSelection({
-    appRecord: context.appRecord,
+  const sourceRepository = context.appRecord.sourceRepository;
+  if (sourceRepository === undefined) {
+    throw new Error(`canonical CI build requires a source repository: ${context.appRecord.id}`);
+  }
+  const beforeCommitSha = resolveComparisonSha({
+    beforeCommitSha: context.payload.beforeCommitSha,
+    baselineCommitSha: sourceRepository.lineage?.baselineCommitSha,
+  });
+  const sourceSelection: Extract<
+    BuildCheckoutHandoff["sourceSelection"],
+    {
+      kind: "artifacts-checkout";
+    }
+  > = {
+    kind: "artifacts-checkout",
     templateId: context.template.id,
     templateVersionId: context.templateVersion.id,
-    beforeCommitSha: context.payload.beforeCommitSha,
+    remoteUrl: sourceRepository.gitRemoteUrl,
+    beforeCommitSha,
     afterCommitSha: context.payload.sourceIdentity.commitSha,
     editablePaths: allowedEditablePaths.map((entry) => entry.path),
-    ...(context.artifactsManager !== undefined
-      ? { artifactsManager: context.artifactsManager }
-      : {}),
-  });
-  // Persist sandbox name early so terminal cleanup after mid-pipeline retry
-  // exhaustion destroys the real container (not buildAttemptId alone).
-  const sandboxName = createPreviewSandboxName({
-    appRecord: context.appRecord,
+  };
+  const sandboxName = context.reviewSandboxManager.allocateName({
+    baseName: sourceRepository.repositoryName ?? context.appRecord.slug,
     buildAttemptId: context.payload.buildAttemptId,
     commitSha: context.payload.sourceIdentity.commitSha,
   });
@@ -269,162 +237,99 @@ export async function runCheckoutAndInstallStep(
     transition: "running",
     buildAttempt: runningAttempt,
     buildSession: context.buildSession,
-    createEvent: ({ id, sequence }) => createBuildRunningEvent({
-      id,
-      buildAttemptId: context.payload.buildAttemptId,
-      sequence,
-      now: context.now,
-    }),
-  });
-  context.buildAttempt = runningAttempt;
-
-  const runnerInput = {
-    buildId: context.payload.buildAttemptId,
-    sandboxName,
-    source: sourceSelection,
-    buildCommand: context.templateVersion.buildCommand,
-    outputDirectory: context.templateVersion.outputDirectory,
-  };
-  const { eventWriter, onStage } = await createOnStage(context);
-
-  const checkout = await context.runner.checkoutAndInstall(runnerInput, {
-    onStage,
-    onSourceChangePolicy: async (policyInput) => {
-      // Idempotent retry: reuse a prior allow decision for this operation+app.
-      const existing = await findExistingSourceChangeDecision(context);
-      if (existing !== undefined) {
-        if (existing.decision === "deny") {
-          return {
-            allowed: false,
-            message: `policy denied source change: ${existing.reasons.join("; ")}`,
-          };
-        }
-        return { allowed: true };
-      }
-
-      const sourceChangePolicyDecision = evaluateSourceChangePolicy({
-        context: {
-          decisionId: createId("policy"),
-          tenantId: context.payload.tenantId,
-          actorId: context.payload.actorId,
-          operation: "canonicalBuild.sourceChange",
-          appId: context.appRecord.id,
-          createdAt: context.now,
-        },
-        app: context.appRecord,
-        template: context.template,
-        templateVersion: context.templateVersion,
-        changedPaths: policyInput.changedPaths,
-        pushedRef: context.payload.sourceIdentity.ref,
-        quotaLimits: prototypeQuotaLimits,
-        // Real Artifacts pushed events omit repository size; path policy still runs here.
-        quotaUsage: { sourceRepositorySizeBytes: 0 },
-      });
-
-      await context.repository.savePolicyDecision(sourceChangePolicyDecision);
-
-      if (sourceChangePolicyDecision.decision === "deny") {
-        return {
-          allowed: false,
-          message: `policy denied source change: ${sourceChangePolicyDecision.reasons.join("; ")}`,
-        };
-      }
-
-      const changedFiles = policyInput.changedPaths.slice(0, 20);
-      const summaryEvent = createSourceChangeSummaryEvent({
-        id: createId("build_event"),
+    createEvent: ({ id, sequence }) =>
+      createBuildRunningEvent({
+        id,
         buildAttemptId: context.payload.buildAttemptId,
-        sequence: eventWriter.nextSequence(),
+        sequence,
         now: context.now,
-        sourceSummary: {
-          kind: sourceSelection.kind,
-          filesChanged: policyInput.changedPaths.length,
-          changedFiles,
-          allowedEditablePaths,
-          sourcePolicyBoundary: {
-            policyDecisionId: sourceChangePolicyDecision.id,
-            description:
-              "Only the listed editable paths may change. Dependency, build, output, runtime, and deployment shape stay platform-owned.",
-          },
-        },
-      });
-      await eventWriter.append(summaryEvent);
-
-      return { allowed: true };
-    },
+      }),
   });
-
-  if (checkout.status === "failed") {
-    // Policy denies are permanent: terminal-fail now. Infrastructure failures
-    // leave the sandbox for Workflow retry (no cleanup here).
-    if (checkout.failedStage === "source-change-policy") {
-      await failBuild(context, sandboxName, checkout.message);
-      return {
-        status: "failed",
-        failureMessage: checkout.message,
-        failureKind: "policy-denied",
-      };
-    }
-    return {
-      status: "failed",
-      failureMessage: checkout.message,
-      failureKind: "stage",
-    };
-  }
 
   return {
     sandboxName,
-    workspaceDir: checkout.workspaceDir,
+    workspaceDir: "/workspace",
     sourceSelection,
-    runnerInput,
+    buildCommand: context.templateVersion.buildCommand,
+    outputDirectory: context.templateVersion.outputDirectory,
     templateId: context.template.id,
     templateVersionId: context.templateVersion.id,
     allowedEditablePaths,
   };
 }
 
-/** Workflow step: run the template buildCommand on the still-alive sandbox. */
-export async function runBuildStep(
+/** Evaluates and persists source policy after inspection and before tenant commands. */
+export async function evaluateCiSourcePolicyStep(
   input: ExecuteBuildInput,
   handoff: BuildCheckoutHandoff,
-): Promise<BuildCheckoutHandoff | ExecuteBuildResult> {
+  changedPaths: string[],
+): Promise<{ allowed: boolean; message?: string }> {
   const context = await loadBuildPhaseContext(input);
-  const { onStage } = await createOnStage(context);
-
-  const built = await context.runner.build(handoff.runnerInput, { onStage });
-  if (built.status === "failed") {
-    // Retryable step failure: do not destroy sandbox; surface failed result so
-    // the Workflow can retry or the outer funnel can terminal-fail after exhaustion.
-    return { status: "failed", failureMessage: built.message, failureKind: "stage" };
+  const existing = await findExistingSourceChangeDecision(context);
+  if (existing !== undefined) {
+    if (existing.decision === "deny") {
+      const message = `policy denied source change: ${existing.reasons.join("; ")}`;
+      await failBuild(context, handoff.sandboxName, message);
+      return { allowed: false, message };
+    }
+    return { allowed: true };
   }
 
-  return handoff;
-}
+  const decision = evaluateSourceChangePolicy({
+    context: {
+      decisionId: createId("policy"),
+      tenantId: context.payload.tenantId,
+      actorId: context.payload.actorId,
+      operation: "canonicalBuild.sourceChange",
+      appId: context.appRecord.id,
+      createdAt: context.now,
+    },
+    app: context.appRecord,
+    template: context.template,
+    templateVersion: context.templateVersion,
+    changedPaths,
+    pushedRef: context.payload.sourceIdentity.ref,
+    quotaLimits: prototypeQuotaLimits,
+    quotaUsage: { sourceRepositorySizeBytes: 0 },
+  });
+  await context.repository.savePolicyDecision(decision);
 
-/** Workflow step: compute manifest hash and list output files for the contract gate. */
-export async function runPublishArtifactStep(
-  input: ExecuteBuildInput,
-  handoff: BuildCheckoutHandoff,
-): Promise<BuildPublishHandoff | ExecuteBuildResult> {
-  const context = await loadBuildPhaseContext(input);
-  const { onStage } = await createOnStage(context);
-
-  const published = await context.runner.publishArtifact(handoff.runnerInput, { onStage });
-  if (published.status === "failed") {
-    return { status: "failed", failureMessage: published.message, failureKind: "stage" };
+  if (decision.decision === "deny") {
+    const message = `policy denied source change: ${decision.reasons.join("; ")}`;
+    await failBuild(context, handoff.sandboxName, message);
+    return { allowed: false, message };
   }
 
-  return {
-    ...handoff,
-    manifestHash: published.manifestHash,
-    outputFiles: published.outputFiles,
-    outputDirectory: published.outputDirectory,
-  };
+  const { eventWriter } = await createOnStage(context);
+  await eventWriter.append(
+    createSourceChangeSummaryEvent({
+      id: createId("build_event"),
+      buildAttemptId: context.payload.buildAttemptId,
+      sequence: eventWriter.nextSequence(),
+      now: context.now,
+      sourceSummary: {
+        kind: handoff.sourceSelection.kind,
+        filesChanged: changedPaths.length,
+        changedFiles: changedPaths.slice(0, 20),
+        allowedEditablePaths: handoff.allowedEditablePaths,
+        sourcePolicyBoundary: {
+          policyDecisionId: decision.id,
+          description:
+            "Only the listed editable paths may change. Dependency, build, output, runtime, and deployment shape stay platform-owned.",
+        },
+      },
+    }),
+  );
+  return { allowed: true };
 }
 
 /**
  * Workflow step (orchestration): evaluate template artifact contract.
  * On violation: terminal-fail (non-retryable at the Workflow layer).
+ *
+ * Worker-app contracts require `_worker.js`, SPA entry, and init migration
+ * (ADR-0003); static requires `index.html` only. Same gate for both kinds —
+ * kind is selected by TemplateVersion.artifactContract, not a separate path.
  */
 export async function runValidateArtifactContractStep(
   input: ExecuteBuildInput,
@@ -460,41 +365,13 @@ export async function runValidateArtifactContractStep(
   return handoff;
 }
 
-/** Workflow step: start preview server (worker-app runtime gate) after contract passes. */
-export async function runServePreviewStep(
-  input: ExecuteBuildInput,
-  handoff: BuildPublishHandoff,
-): Promise<BuildPreviewHandoff | ExecuteBuildResult> {
-  const context = await loadBuildPhaseContext(input);
-  const { onStage } = await createOnStage(context);
-
-  const previewResult = await context.runner.servePreview(
-    {
-      buildId: handoff.runnerInput.buildId,
-      sandboxName: handoff.sandboxName,
-      source: handoff.sourceSelection,
-      outputDirectory: handoff.outputDirectory,
-    },
-    { onStage },
-  );
-
-  if (previewResult.status === "failed") {
-    return { status: "failed", failureMessage: previewResult.message, failureKind: "stage" };
-  }
-
-  return {
-    ...handoff,
-    previewUrl: previewResult.previewUrl,
-  };
-}
-
-/** Workflow step: archive built output and mark BuildAttempt preview-ready. */
-export async function runStoreArtifactStep(
+/** Persists review-sandbox output bytes before recording preview-ready state. */
+export async function runStoreArtifactBytesStep(
   input: ExecuteBuildInput,
   handoff: BuildPreviewHandoff,
+  archiveBytes: Uint8Array,
 ): Promise<ExecuteBuildResult> {
   const context = await loadBuildPhaseContext(input);
-
   const artifactIdentity = createArtifactIdentity({
     sourceIdentity: context.payload.sourceIdentity,
     templateId: handoff.templateId,
@@ -503,12 +380,7 @@ export async function runStoreArtifactStep(
   });
 
   try {
-    const archiveBytes = await context.runner.readArtifactArchive({
-      buildId: handoff.runnerInput.buildId,
-      sandboxName: handoff.sandboxName,
-      source: handoff.sourceSelection,
-      outputDirectory: handoff.outputDirectory,
-    });
+    // ArtifactStore is the sole durable custody boundary; snapshots remain execution state.
     await context.artifactStore.put({
       appId: context.payload.appId,
       artifactIdentity,
@@ -523,6 +395,7 @@ export async function runStoreArtifactStep(
   const previewReadyAttempt = {
     ...context.buildAttempt,
     artifactIdentity,
+    // Operational handle for approval-window cleanup — not artifact identity.
     previewSandboxName: handoff.sandboxName,
     previewUrl: handoff.previewUrl,
     previewExpiresAt,
@@ -533,13 +406,14 @@ export async function runStoreArtifactStep(
     transition: "preview-ready",
     buildAttempt: previewReadyAttempt,
     buildSession: context.buildSession,
-    createEvent: ({ id, sequence }) => createPreviewReadyEvent({
-      id,
-      buildAttemptId: context.payload.buildAttemptId,
-      sequence,
-      previewUrl: handoff.previewUrl ?? "(no preview - stub runner)",
-      now: context.now,
-    }),
+    createEvent: ({ id, sequence }) =>
+      createPreviewReadyEvent({
+        id,
+        buildAttemptId: context.payload.buildAttemptId,
+        sequence,
+        previewUrl: handoff.previewUrl ?? "(no preview URL)",
+        now: context.now,
+      }),
   });
 
   return {
@@ -548,89 +422,6 @@ export async function runStoreArtifactStep(
     previewUrl: handoff.previewUrl,
     previewExpiresAt,
   };
-}
-
-/**
- * Expand-phase composition: full build path as one call (tests / thin callers).
- * Prefer per-step helpers from the Workflow.
- */
-export async function executeBuild(input: ExecuteBuildInput): Promise<ExecuteBuildResult> {
-  const checkoutOrResult = await runCheckoutAndInstallStep(input);
-  if (isBuildResult(checkoutOrResult)) {
-    if (checkoutOrResult.status === "preview-ready") {
-      return checkoutOrResult;
-    }
-    // Composition has no Workflow retry layer — terminal-fail immediately.
-    // Policy/contract already ran failBuild inside the step helper.
-    if (
-      checkoutOrResult.failureKind === "policy-denied"
-      || checkoutOrResult.failureKind === "contract"
-      || checkoutOrResult.failureKind === "terminal"
-    ) {
-      return checkoutOrResult;
-    }
-    const context = await loadBuildPhaseContext(input);
-    const sandboxName = resolveSandboxNameForCleanup(context);
-    return failBuild(context, sandboxName, checkoutOrResult.failureMessage);
-  }
-  const checkout = checkoutOrResult;
-
-  const builtOrResult = await runBuildStep(input, checkout);
-  if (isBuildResult(builtOrResult)) {
-    if (builtOrResult.status === "preview-ready") {
-      return builtOrResult;
-    }
-    const context = await loadBuildPhaseContext(input);
-    return failBuild(context, checkout.sandboxName, builtOrResult.failureMessage);
-  }
-
-  const publishedOrResult = await runPublishArtifactStep(input, builtOrResult);
-  if (isBuildResult(publishedOrResult)) {
-    if (publishedOrResult.status === "preview-ready") {
-      return publishedOrResult;
-    }
-    const context = await loadBuildPhaseContext(input);
-    return failBuild(context, checkout.sandboxName, publishedOrResult.failureMessage);
-  }
-
-  const contractedOrResult = await runValidateArtifactContractStep(input, publishedOrResult);
-  if (isBuildResult(contractedOrResult)) {
-    return contractedOrResult;
-  }
-
-  const previewedOrResult = await runServePreviewStep(input, contractedOrResult);
-  if (isBuildResult(previewedOrResult)) {
-    if (previewedOrResult.status === "preview-ready") {
-      return previewedOrResult;
-    }
-    const context = await loadBuildPhaseContext(input);
-    return failBuild(context, checkout.sandboxName, previewedOrResult.failureMessage);
-  }
-
-  const stored = await runStoreArtifactStep(input, previewedOrResult);
-  if (stored.status === "failed") {
-    const context = await loadBuildPhaseContext(input);
-    return failBuild(context, checkout.sandboxName, stored.failureMessage);
-  }
-
-  return stored;
-}
-
-function resolveSandboxNameForCleanup(context: BuildPhaseContext): string {
-  if (context.buildAttempt.previewSandboxName !== undefined) {
-    return context.buildAttempt.previewSandboxName;
-  }
-  return createPreviewSandboxName({
-    appRecord: context.appRecord,
-    buildAttemptId: context.payload.buildAttemptId,
-    commitSha: context.payload.sourceIdentity.commitSha,
-  });
-}
-
-function isBuildResult(
-  value: BuildCheckoutHandoff | BuildPublishHandoff | BuildPreviewHandoff | ExecuteBuildResult,
-): value is ExecuteBuildResult {
-  return "status" in value && (value.status === "failed" || value.status === "preview-ready");
 }
 
 async function findExistingSourceChangeDecision(
@@ -642,18 +433,8 @@ async function findExistingSourceChangeDecision(
   const decisions = await context.repository.listPolicyDecisionsForApp(context.appRecord.id, 50);
   return decisions.find(
     (decision) =>
-      decision.operation === "canonicalBuild.sourceChange"
-      && decision.createdAt === context.now,
+      decision.operation === "canonicalBuild.sourceChange" && decision.createdAt === context.now,
   );
-}
-
-function createPreviewSandboxName(input: {
-  appRecord: { sourceRepository?: { repositoryName?: string | undefined } | undefined; slug: string };
-  buildAttemptId: string;
-  commitSha: string;
-}): string {
-  const baseName = input.appRecord.sourceRepository?.repositoryName ?? input.appRecord.slug;
-  return `${baseName}-${input.commitSha.slice(0, 7)}`;
 }
 
 // Mirrors the source-change policy allowlist for display after the persisted
@@ -661,10 +442,12 @@ function createPreviewSandboxName(input: {
 function createAllowedEditablePaths(templateEditablePaths: EditablePath[]): EditablePath[] {
   return [
     ...templateEditablePaths,
-    ...alwaysEditablePaths.map((path) => ({
-      path,
-      kind: path.endsWith("/") ? "directory" : "file",
-    } satisfies EditablePath)),
+    ...alwaysEditablePaths.map(
+      (path) =>
+        ({
+          path,
+          kind: path.endsWith("/") ? "directory" : "file",
+        }) satisfies EditablePath,
+    ),
   ];
 }
-

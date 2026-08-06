@@ -1,11 +1,8 @@
 /**
  * Runtime addressing helpers for the Build Orchestrator.
  *
- * These encode control-plane wiring conventions — how the app names a Workflow
- * instance and where a build session's WebSocket lives. They stay in the Worker
- * (not in `@gda/build-lifecycle`) because they bake in app/runtime specifics: a
- * deterministic idempotency key and a control-plane hostname. The pure source/
- * artifact identity builders live in `@gda/build-lifecycle`.
+ * This encodes the control-plane hostname convention for a build session's
+ * WebSocket. It stays in the Worker because it depends on app/runtime routing.
  */
 
 // Returns the deterministic Agents SDK route when the control-plane origin is
@@ -25,13 +22,4 @@ export function createBuildSessionWebSocketUrl(input: {
   url.hash = "";
 
   return url.toString();
-}
-
-// Names Workflow instances by app and commit so retries target a stable orchestration id.
-// Uses hyphen separators only: Workflow instance ids reject characters like ":".
-export function createCanonicalBuildWorkflowInstanceId(input: {
-  appId: string;
-  commitSha: string;
-}): string {
-  return `canonical-build-${input.appId}-${input.commitSha}`;
 }

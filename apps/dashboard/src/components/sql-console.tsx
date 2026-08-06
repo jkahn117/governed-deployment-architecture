@@ -1,17 +1,11 @@
 "use client";
 
-import { useState, useTransition } from "react";
 import type { QueryAppDatabaseResponse } from "@gda/contracts";
 import { Database } from "lucide-react";
+import { useState, useTransition } from "react";
 
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { queryAppDatabaseAction } from "@/lib/actions";
 
 const QUICK_SQL_ACTIONS = [
@@ -67,9 +61,8 @@ export function SqlConsole({ appId }: { appId: string }) {
           Database console
         </CardTitle>
         <CardDescription>
-          Run SQL against this app&apos;s isolated database. Queries are governed by
-          the control plane; schema-destructive statements and broad deletes are
-          blocked before execution.
+          Run SQL against this app&apos;s isolated database. Queries are governed by the control
+          plane; schema-destructive statements and broad deletes are blocked before execution.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3 text-sm">
@@ -82,17 +75,15 @@ export function SqlConsole({ appId }: { appId: string }) {
             className="border-input bg-background focus-visible:ring-ring w-full resize-y rounded-md border px-3 py-2 font-mono text-xs focus-visible:ring-1 focus-visible:outline-none"
             placeholder="select * from products;"
           />
-          <div className="rounded-md border bg-muted/30 p-2">
-            <p className="text-muted-foreground mb-2 text-xs font-medium">
-              Quick SQL
-            </p>
+          <div className="bg-muted/30 rounded-md border p-2">
+            <p className="text-muted-foreground mb-2 text-xs font-medium">Quick SQL</p>
             <div className="flex flex-col gap-1">
               {QUICK_SQL_ACTIONS.map((action) => (
                 <button
                   key={action.label}
                   type="button"
                   onClick={() => setSql(action.sql)}
-                  className="hover:bg-accent hover:text-accent-foreground rounded-sm px-2 py-1 text-left text-xs text-muted-foreground transition-colors"
+                  className="hover:bg-accent hover:text-accent-foreground text-muted-foreground rounded-sm px-2 py-1 text-left text-xs transition-colors"
                 >
                   {action.label}
                 </button>

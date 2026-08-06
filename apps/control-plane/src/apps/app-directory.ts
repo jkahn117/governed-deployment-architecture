@@ -3,8 +3,9 @@ import {
   appRouteResolutionResponseSchema,
   appSlugSchema,
 } from "@gda/contracts";
-import { createWfpScriptName } from "../platforms/deploy/identities.js";
+
 import { errorBody } from "../api/json.js";
+import { createWfpScriptName } from "../platforms/deploy/identities.js";
 import type { ControlPlaneRepository } from "../platforms/repository/repository.js";
 
 export const APP_ROUTE_CACHE_CONTROL = "public, max-age=3600, stale-while-revalidate=60";
@@ -18,10 +19,7 @@ const APP_ROUTE_CACHE_TAG_PREFIX = "app-route-";
 // the app-router's canonical log line and ad-hoc curl debugging can distinguish
 // "never existed" from "archived" from "no repository name to derive a script
 // name from" without a second round-trip to the control plane.
-export type AppRouteNotFoundReason =
-  | "app-not-found"
-  | "app-archived"
-  | "missing-repository-name";
+export type AppRouteNotFoundReason = "app-not-found" | "app-archived" | "missing-repository-name";
 
 export type AppRouteResult =
   | { status: "found"; resolution: AppRouteResolutionResponse }
@@ -101,10 +99,10 @@ export async function resolveAppRouteFetch(input: {
   const routeMatch = /^\/route\/([^/]+)$/.exec(url.pathname);
 
   if (input.request.method !== "GET" || routeMatch === null) {
-    return Response.json(
-      errorBody("app route lookup was not found"),
-      { status: 404, headers: { "Cache-Control": APP_ROUTE_404_CACHE_CONTROL } },
-    );
+    return Response.json(errorBody("app route lookup was not found"), {
+      status: 404,
+      headers: { "Cache-Control": APP_ROUTE_404_CACHE_CONTROL },
+    });
   }
 
   const slug = decodeURIComponent(routeMatch[1] ?? "");

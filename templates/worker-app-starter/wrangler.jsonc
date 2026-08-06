@@ -15,7 +15,7 @@
   // Worker only runs for non-asset routes (the /api/* surface + SPA fallback).
   "assets": {
     "binding": "ASSETS",
-    "not_found_handling": "single-page-application"
+    "not_found_handling": "single-page-application",
   },
   // Local-dev D1 binding. The binding NAME (`DB`) is the platform contract the
   // tenant Worker codes against; the platform provisions the real database and
@@ -25,7 +25,7 @@
     {
       "binding": "DB",
       "database_name": "worker-app-starter",
-      "database_id": "local-worker-app-starter"
-    }
-  ]
+      "database_id": "local-worker-app-starter",
+    },
+  ],
 }

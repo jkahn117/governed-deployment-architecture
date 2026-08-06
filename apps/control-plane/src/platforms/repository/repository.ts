@@ -9,6 +9,22 @@ import type {
 } from "@gda/contracts";
 
 /**
+ * Result of atomically claiming one source-keyed canonical build.
+ *
+ * `winner` owns the durable BuildAttempt for (app, deploy branch, commit).
+ * `duplicate` means another native Workflow instance already holds that claim;
+ * the loser must exit before checkout or tenant execution.
+ */
+export type CanonicalBuildSourceClaim = {
+  role: "winner" | "duplicate";
+  /** True only when this call inserted the canonical attempt. */
+  created: boolean;
+  buildAttempt: BuildAttempt;
+  buildSession: BuildSession;
+  buildEvents: BuildProgressEvent[];
+};
+
+/**
  * Persistence boundary for control-plane records used by current HTTP handlers.
  *
  * The interface is async so the in-memory prototype can be replaced by a
@@ -47,6 +63,16 @@ export type ControlPlaneRepository = {
     deployBranch: string;
     commitSha: string;
   }): Promise<BuildAttempt | undefined>;
+  /**
+   * Atomically create-or-recover the canonical BuildAttempt for one source key
+   * `(appId, deployBranch, commitSha)`. SQLite uniqueness (and the in-memory
+   * equivalent) ensure concurrent claimants produce one winner.
+   */
+  claimCanonicalBuildSource(input: {
+    buildAttempt: BuildAttempt;
+    buildSession: BuildSession;
+    buildEvents: BuildProgressEvent[];
+  }): Promise<CanonicalBuildSourceClaim>;
   // App-scoped build discovery: the newest build attempt for the app by
   // `createdAt`. Lets the dashboard show and refresh build status from the app id
   // alone (no source coordinates) and always reflect the latest build.
@@ -100,13 +126,50 @@ type InMemoryControlPlaneState = {
 // build: an older build stuck in running/queued must never override a newer
 // attempt, otherwise the dashboard's refresh appears to revert to a previous
 // build instead of showing the latest one.
-export function selectCurrentBuildAttempt(
-  buildAttempts: BuildAttempt[],
-): BuildAttempt | undefined {
+export function selectCurrentBuildAttempt(buildAttempts: BuildAttempt[]): BuildAttempt | undefined {
   const newestFirst = [...buildAttempts].sort((left, right) =>
-    right.createdAt.localeCompare(left.createdAt)
+    right.createdAt.localeCompare(left.createdAt),
   );
   return newestFirst[0];
+}
+
+// Serializes concurrent claimCanonicalBuildSource calls that share a source key
+// so the in-memory adapter matches SQLite uniqueness under Promise.all races.
+function sourceClaimKey(buildAttempt: BuildAttempt): string {
+  return [
+    buildAttempt.appId,
+    buildAttempt.sourceIdentity.deployBranch,
+    buildAttempt.sourceIdentity.commitSha,
+  ].join("\0");
+}
+
+function recoverCanonicalBuildSourceClaim(
+  state: InMemoryControlPlaneState,
+  existing: BuildAttempt,
+  proposed: BuildAttempt,
+): CanonicalBuildSourceClaim {
+  const buildSessionId = existing.buildSessionId;
+  if (buildSessionId === undefined) {
+    throw new Error(`canonical build ${existing.id} is missing buildSessionId after source claim`);
+  }
+  const buildSession = state.buildSessions.get(buildSessionId);
+  if (buildSession === undefined) {
+    throw new Error(`canonical build session ${buildSessionId} is missing after source claim`);
+  }
+  const buildEvents = state.buildProgressEvents
+    .filter((event) => event.buildAttemptId === existing.id)
+    .sort((left, right) => left.sequence - right.sequence);
+  const sameWinner =
+    existing.workflowInstanceId !== undefined &&
+    existing.workflowInstanceId === proposed.workflowInstanceId;
+
+  return {
+    role: sameWinner ? "winner" : "duplicate",
+    created: false,
+    buildAttempt: existing,
+    buildSession,
+    buildEvents,
+  };
 }
 
 // Creates isolated prototype state for tests and local service instances.
@@ -121,6 +184,8 @@ export function createInMemoryControlPlaneRepository(): ControlPlaneRepository {
     latestDeploymentsByAppId: new Map<string, Deployment>(),
     policyDecisions: [],
   };
+  // Per-source-key mutex chain: each claim awaits the previous claim on that key.
+  const sourceClaimChains = new Map<string, Promise<void>>();
 
   return {
     async countAppsForTenant(tenantId) {
@@ -134,8 +199,8 @@ export function createInMemoryControlPlaneRepository(): ControlPlaneRepository {
       // valid chronological compare.
       return [...state.deployments.values()].filter(
         (deployment) =>
-          deployment.tenantId === tenantId
-          && (since === undefined || deployment.createdAt >= since),
+          deployment.tenantId === tenantId &&
+          (since === undefined || deployment.createdAt >= since),
       ).length;
     },
     async listAppsForTenant(tenantId) {
@@ -155,8 +220,7 @@ export function createInMemoryControlPlaneRepository(): ControlPlaneRepository {
       // an ISO timestamp, so lexicographic >= is a valid chronological compare.
       return [...state.deployments.values()].filter(
         (deployment) =>
-          deployment.appId === appId
-          && (since === undefined || deployment.createdAt >= since),
+          deployment.appId === appId && (since === undefined || deployment.createdAt >= since),
       ).length;
     },
     async countPolicyDecisionsForApp(appId) {
@@ -170,9 +234,10 @@ export function createInMemoryControlPlaneRepository(): ControlPlaneRepository {
       return [...state.apps.values()].find((appRecord) => appRecord.slug === slug);
     },
     async getAppBySourceRepository(input) {
-      return [...state.apps.values()].find((appRecord) =>
-        appRecord.sourceRepository?.artifactsNamespace === input.artifactsNamespace
-        && appRecord.sourceRepository.repositoryName === input.repositoryName
+      return [...state.apps.values()].find(
+        (appRecord) =>
+          appRecord.sourceRepository?.artifactsNamespace === input.artifactsNamespace &&
+          appRecord.sourceRepository.repositoryName === input.repositoryName,
       );
     },
     async saveApp(appRecord) {
@@ -190,9 +255,10 @@ export function createInMemoryControlPlaneRepository(): ControlPlaneRepository {
     },
     async getLatestSuccessfulDeploymentForApp(appId) {
       return [...state.deployments.values()]
-        .filter((deployment) =>
-          deployment.appId === appId
-          && (deployment.status === "active" || deployment.status === "rolled-back")
+        .filter(
+          (deployment) =>
+            deployment.appId === appId &&
+            (deployment.status === "active" || deployment.status === "rolled-back"),
         )
         .sort((left, right) => right.createdAt.localeCompare(left.createdAt))[0];
     },
@@ -200,11 +266,64 @@ export function createInMemoryControlPlaneRepository(): ControlPlaneRepository {
       return state.deployments.get(deploymentId);
     },
     async getBuildAttemptBySource(input) {
-      return [...state.buildAttempts.values()].find((buildAttempt) =>
-        buildAttempt.appId === input.appId
-        && buildAttempt.sourceIdentity.deployBranch === input.deployBranch
-        && buildAttempt.sourceIdentity.commitSha === input.commitSha
+      return [...state.buildAttempts.values()].find(
+        (buildAttempt) =>
+          buildAttempt.appId === input.appId &&
+          buildAttempt.sourceIdentity.deployBranch === input.deployBranch &&
+          buildAttempt.sourceIdentity.commitSha === input.commitSha,
       );
+    },
+    async claimCanonicalBuildSource(input) {
+      // Serialize concurrent claimants for the same source key so Promise.all
+      // races match SQLite UNIQUE(app_id, deploy_branch, commit_sha) behavior.
+      const key = sourceClaimKey(input.buildAttempt);
+      const previous = sourceClaimChains.get(key) ?? Promise.resolve();
+      let releaseCurrent!: () => void;
+      const current = new Promise<void>((resolve) => {
+        releaseCurrent = resolve;
+      });
+      sourceClaimChains.set(
+        key,
+        previous.then(() => current),
+      );
+      await previous;
+
+      try {
+        const existing = [...state.buildAttempts.values()].find(
+          (buildAttempt) =>
+            buildAttempt.appId === input.buildAttempt.appId &&
+            buildAttempt.sourceIdentity.deployBranch ===
+              input.buildAttempt.sourceIdentity.deployBranch &&
+            buildAttempt.sourceIdentity.commitSha === input.buildAttempt.sourceIdentity.commitSha,
+        );
+
+        if (existing !== undefined) {
+          return recoverCanonicalBuildSourceClaim(state, existing, input.buildAttempt);
+        }
+
+        state.buildAttempts.set(input.buildAttempt.id, input.buildAttempt);
+        state.buildSessions.set(input.buildSession.id, input.buildSession);
+        for (const buildEvent of input.buildEvents) {
+          const existingIndex = state.buildProgressEvents.findIndex(
+            (existingEvent) => existingEvent.id === buildEvent.id,
+          );
+          if (existingIndex === -1) {
+            state.buildProgressEvents.push(buildEvent);
+          } else {
+            state.buildProgressEvents[existingIndex] = buildEvent;
+          }
+        }
+
+        return {
+          role: "winner",
+          created: true,
+          buildAttempt: input.buildAttempt,
+          buildSession: input.buildSession,
+          buildEvents: input.buildEvents,
+        };
+      } finally {
+        releaseCurrent();
+      }
     },
     async getCurrentBuildForApp(appId) {
       const attemptsForApp = [...state.buildAttempts.values()].filter(
@@ -217,9 +336,10 @@ export function createInMemoryControlPlaneRepository(): ControlPlaneRepository {
     },
     async listBuildAttempts(input) {
       return [...state.buildAttempts.values()]
-        .filter((buildAttempt) =>
-          input.createdAtOrAfter === undefined
-          || buildAttempt.createdAt >= input.createdAtOrAfter
+        .filter(
+          (buildAttempt) =>
+            input.createdAtOrAfter === undefined ||
+            buildAttempt.createdAt >= input.createdAtOrAfter,
         )
         .sort((left, right) => right.createdAt.localeCompare(left.createdAt));
     },

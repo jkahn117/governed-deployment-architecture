@@ -30,7 +30,7 @@ function QuotaMetric({ used, limit }: { used: number; limit: number }) {
     <span
       className={
         warn
-          ? "text-md font-medium tabular-nums text-amber-600 dark:text-amber-400"
+          ? "text-md font-medium text-amber-600 tabular-nums dark:text-amber-400"
           : "text-md font-medium tabular-nums"
       }
     >
@@ -44,7 +44,7 @@ export function QuotaCard({ quotaUsage }: QuotaCardProps) {
     <Card className="mb-8">
       <CardHeader className="flex flex-row items-center justify-between py-0">
         <div className="flex items-center gap-3">
-          <span className="flex size-8 items-center justify-center rounded-lg bg-primary/10 text-primary">
+          <span className="bg-primary/10 text-primary flex size-8 items-center justify-center rounded-lg">
             <Gauge className="size-4" />
           </span>
           <CardTitle className="text-base font-semibold">Quotas</CardTitle>
@@ -57,10 +57,7 @@ export function QuotaCard({ quotaUsage }: QuotaCardProps) {
           <div className="flex items-center gap-10 text-sm">
             <div className="flex items-center gap-2">
               <span className="text-muted-foreground">Apps</span>
-              <QuotaMetric
-                used={quotaUsage.appCount.used}
-                limit={quotaUsage.appCount.limit}
-              />
+              <QuotaMetric used={quotaUsage.appCount.used} limit={quotaUsage.appCount.limit} />
             </div>
             <div className="flex items-center gap-2">
               <span className="text-muted-foreground">Daily Deployments</span>

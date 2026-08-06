@@ -5,13 +5,7 @@ import {
   diffAppSourceResponseSchema,
   gitCommitShaSchema,
 } from "@gda/contracts";
-import {
-  decodeArtifactsBlob,
-  type ArtifactsContentRepo,
-  type ArtifactsTreeEntry,
-} from "../platforms/artifacts/artifacts-content.js";
-import type { Services } from "../compose.js";
-import type { CallerContext } from "../identity.js";
+
 import {
   type JsonResult,
   badRequest,
@@ -19,8 +13,15 @@ import {
   serverError,
   serviceUnavailable,
 } from "../api/json.js";
-import type { ControlPlaneRepository } from "../platforms/repository/repository.js";
+import type { Services } from "../compose.js";
+import type { CallerContext } from "../identity.js";
 import { logger } from "../lib.js";
+import {
+  decodeArtifactsBlob,
+  type ArtifactsContentRepo,
+  type ArtifactsTreeEntry,
+} from "../platforms/artifacts/artifacts-content.js";
+import type { ControlPlaneRepository } from "../platforms/repository/repository.js";
 
 /**
  * Diff tab: compare source trees of two retained AppVersions via Artifacts
@@ -64,17 +65,17 @@ export async function diffAppSource(input: {
   const headVersion = await repository.getAppVersion(request.headAppVersionId);
 
   if (
-    baseVersion === undefined
-    || baseVersion.appId !== request.appId
-    || baseVersion.tenantId !== caller.tenantId
+    baseVersion === undefined ||
+    baseVersion.appId !== request.appId ||
+    baseVersion.tenantId !== caller.tenantId
   ) {
     return notFound("base app version was not found");
   }
 
   if (
-    headVersion === undefined
-    || headVersion.appId !== request.appId
-    || headVersion.tenantId !== caller.tenantId
+    headVersion === undefined ||
+    headVersion.appId !== request.appId ||
+    headVersion.tenantId !== caller.tenantId
   ) {
     return notFound("head app version was not found");
   }
@@ -139,9 +140,7 @@ export async function diffAppSource(input: {
       headCommitSha: headCommitSha.slice(0, 8),
       error: error instanceof Error ? error : new Error(String(error)),
     });
-    return serverError(
-      error instanceof Error ? error.message : "source diff failed",
-    );
+    return serverError(error instanceof Error ? error.message : "source diff failed");
   }
 }
 
@@ -253,11 +252,7 @@ function listPathChanges(base: PathBlobMap, head: PathBlobMap): PathChange[] {
       changes.push({ path, status: "added", headBlobHash: headHash });
     } else if (baseHash !== undefined && headHash === undefined) {
       changes.push({ path, status: "deleted", baseBlobHash: baseHash });
-    } else if (
-      baseHash !== undefined
-      && headHash !== undefined
-      && baseHash !== headHash
-    ) {
+    } else if (baseHash !== undefined && headHash !== undefined && baseHash !== headHash) {
       changes.push({
         path,
         status: "modified",

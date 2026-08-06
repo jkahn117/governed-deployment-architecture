@@ -32,10 +32,7 @@ export async function authorizeBuildSessionAgentRequest(input: {
   }
 
   const buildAttempt = await input.repository.getBuildAttempt(input.agentRoute.name);
-  if (
-    buildAttempt === undefined
-    || buildAttempt.tenantId !== callerResolution.caller.tenantId
-  ) {
+  if (buildAttempt === undefined || buildAttempt.tenantId !== callerResolution.caller.tenantId) {
     return buildAttemptNotFound();
   }
 

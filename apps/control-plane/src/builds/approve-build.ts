@@ -1,23 +1,32 @@
+import { type ApproveBuildRequest, approveBuildResponseSchema } from "@gda/contracts";
+
 import {
-  type ApproveBuildRequest,
-  approveBuildResponseSchema,
-} from "@gda/contracts";
+  conflict,
+  type JsonResult,
+  notFound,
+  serverError,
+  serviceUnavailable,
+} from "../api/json.js";
 import type { Services } from "../compose.js";
-import type { CallerContext } from "../identity.js";
-import { conflict, type JsonResult, notFound, serverError, serviceUnavailable } from "../api/json.js";
-import type { ControlPlaneRepository } from "../platforms/repository/repository.js";
 import type { OperationDiagnostics } from "../diagnostics.js";
+import type { CallerContext } from "../identity.js";
+import type { ControlPlaneRepository } from "../platforms/repository/repository.js";
 
 /**
- * Approval service for the governed build preview gate.
+ * Human approval for the governed build preview gate (ADR-0009).
  *
- * Validates that the build attempt exists and belongs to the caller's tenant,
- * then sends the "build-approved" event to the running Workflow instance so
- * waitForEvent resolves and the promotion step executes.
+ * Authenticated caller (Access / dev headers) only — approveBuild is human-only
+ * and structurally absent from MCP. Validates tenant ownership and durable
+ * preview-ready facts on the BuildAttempt, then delivers `build-approved` to the
+ * native Workflow instance handle persisted on that attempt. The instance ID is
+ * an operational handle for event delivery; BuildAttempt remains canonical.
  *
- * The LLM must never call this — identity is resolved server-side from the
- * Cloudflare Access token (or dev headers), ensuring only a verified human
- * actor can advance a build to production.
+ * Models/MCP cannot call this: catalog `human: true` + no MCP surface, and
+ * identity is never taken from the request body.
+ *
+ * One gate for every template kind (static and worker-app): running status,
+ * previewExpiresAt, and artifactIdentity. Worker apps do not bypass identity
+ * custody or use a second approval surface.
  */
 export async function approveBuild(input: {
   repository: ControlPlaneRepository;
@@ -34,10 +43,14 @@ export async function approveBuild(input: {
     return notFound("build attempt was not found");
   }
 
-  // Only builds awaiting approval (i.e., running with an open preview window) can
-  // be approved. Local prototype runs may skip exposing an actual preview URL when
-  // SANDBOX_PREVIEW_HOSTNAME is unset, so the window timestamp is the gate marker.
-  if (buildAttempt.status !== "running" || buildAttempt.previewExpiresAt === undefined) {
+  // Durable preview-ready signals (ADR-0009 / ADR-0002): open approval window plus
+  // stored artifact identity. previewUrl stays optional so local/stub runs that
+  // omit SANDBOX_PREVIEW_HOSTNAME can still approve after archive custody.
+  if (
+    buildAttempt.status !== "running" ||
+    buildAttempt.previewExpiresAt === undefined ||
+    buildAttempt.artifactIdentity === undefined
+  ) {
     return conflict(`build attempt is not awaiting approval (status: ${buildAttempt.status})`);
   }
 
@@ -47,16 +60,12 @@ export async function approveBuild(input: {
     return serverError("build attempt has no associated workflow instance");
   }
 
-  const workflow = services.canonicalBuildWorkflow;
-
-  if (workflow === undefined) {
+  const workflowManager = services.workflowManager;
+  if (workflowManager === undefined) {
     return serviceUnavailable("canonical build workflow binding was not available");
   }
-
-  // Send the approval event to the waiting Workflow instance. The Workflow's
-  // waitForEvent("build-approved") will resolve and the promotion step will run.
-  const instance = await workflow.get(workflowInstanceId);
-  await instance.sendEvent({
+  await workflowManager.sendEvent({
+    instanceId: workflowInstanceId,
     type: "build-approved",
     payload: { actorId: caller.actorId, diagnostics },
   });

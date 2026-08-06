@@ -1,7 +1,7 @@
 "use client";
 
-import type { ReactNode } from "react";
 import { Database, FileDiff, FileText, Hammer, ScrollText, Settings2 } from "lucide-react";
+import type { ReactNode } from "react";
 
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 

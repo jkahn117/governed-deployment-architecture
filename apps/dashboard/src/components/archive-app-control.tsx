@@ -4,7 +4,6 @@ import { Archive, RotateCcw } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 
-import { archiveAppAction } from "@/lib/actions";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -16,6 +15,7 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
+import { archiveAppAction } from "@/lib/actions";
 
 type ArchiveAppControlProps = {
   appId: string;
@@ -25,11 +25,7 @@ type ArchiveAppControlProps = {
 
 // Invokes the human-only archive operation from an explicit irreversible
 // confirmation, or retries the same operation after failed cleanup.
-export function ArchiveAppControl({
-  appId,
-  appName,
-  mode,
-}: ArchiveAppControlProps) {
+export function ArchiveAppControl({ appId, appName, mode }: ArchiveAppControlProps) {
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
   const [error, setError] = useState<string>();
@@ -83,8 +79,8 @@ export function ArchiveAppControl({
         <DialogHeader>
           <DialogTitle>Archive {appName}?</DialogTitle>
           <DialogDescription>
-            This is irreversible. The app will stop serving immediately, future
-            builds will be rejected, and its Cloudflare resources will be removed.
+            This is irreversible. The app will stop serving immediately, future builds will be
+            rejected, and its Cloudflare resources will be removed.
           </DialogDescription>
         </DialogHeader>
         {error ? <p className="text-destructive text-sm">{error}</p> : null}
@@ -94,12 +90,7 @@ export function ArchiveAppControl({
               Cancel
             </Button>
           </DialogClose>
-          <Button
-            type="button"
-            variant="destructive"
-            disabled={isPending}
-            onClick={submitArchive}
-          >
+          <Button type="button" variant="destructive" disabled={isPending} onClick={submitArchive}>
             {isPending ? "Archiving..." : "Archive permanently"}
           </Button>
         </DialogFooter>

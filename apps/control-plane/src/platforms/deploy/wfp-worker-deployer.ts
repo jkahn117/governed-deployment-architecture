@@ -1,11 +1,17 @@
+import type { WfpDeployedConfig } from "@gda/contracts";
+
+import { logger } from "../../lib.js";
+import { createCapabilityBindings } from "../app-capabilities.js";
 import type { ArtifactArchive, ArtifactStore } from "../artifact-store.js";
 import { readTarGzipArtifactArchive } from "./artifact-archive-reader.js";
-import { sanitizeWfpDeployedConfig, type Deployer, type DeployInput, type DeployResult } from "./deployer.js";
-import type { WfpDeployedConfig } from "@gda/contracts";
-import { createCapabilityBindings } from "../app-capabilities.js";
-import { publishWfpAssets } from "./wfp-assets.js";
+import {
+  sanitizeWfpDeployedConfig,
+  type Deployer,
+  type DeployInput,
+  type DeployResult,
+} from "./deployer.js";
 import { createSubdomainAppUrl, createWfpScriptName, createWfpWorkerTags } from "./identities.js";
-import { logger } from "../../lib.js";
+import { publishWfpAssets } from "./wfp-assets.js";
 import {
   type WfpAssetFile,
   type WfpCreateAssetUploadSessionInput,
@@ -134,9 +140,10 @@ export function createWfpWorkerDeployer(options: WfpWorkerDeployerOptions): Depl
   return {
     async deploy(input: DeployInput): Promise<DeployResult> {
       const startedAt = Date.now();
-      const deployLog = input.diagnostics === undefined
-        ? log
-        : log.child({ correlationId: input.diagnostics.correlationId });
+      const deployLog =
+        input.diagnostics === undefined
+          ? log
+          : log.child({ correlationId: input.diagnostics.correlationId });
       const missingConfiguration = findMissingConfiguration(options);
 
       if (missingConfiguration !== undefined) {
@@ -226,11 +233,11 @@ export function createWfpWorkerDeployer(options: WfpWorkerDeployerOptions): Depl
         assets: {
           jwt: assetJwt,
           config: isVinext
-            // Vinext owns framework routing; Workers Assets should only serve
-            // real static files, matching vinext deploy's generated config.
-            ? { not_found_handling: "none" }
-            // The worker-app starter ships a SPA UI behind its Worker.
-            : { not_found_handling: "single-page-application" },
+            ? // Vinext owns framework routing; Workers Assets should only serve
+              // real static files, matching vinext deploy's generated config.
+              { not_found_handling: "none" }
+            : // The worker-app starter ships a SPA UI behind its Worker.
+              { not_found_handling: "single-page-application" },
         },
         bindings,
         tags: createWfpWorkerTags({
@@ -253,7 +260,10 @@ export function createWfpWorkerDeployer(options: WfpWorkerDeployerOptions): Depl
 
       return {
         status: "succeeded",
-        url: createSubdomainAppUrl({ routerBaseUrl: options.routerBaseUrl, appSlug: input.appSlug }),
+        url: createSubdomainAppUrl({
+          routerBaseUrl: options.routerBaseUrl,
+          appSlug: input.appSlug,
+        }),
         scriptName,
         durationMs: Date.now() - startedAt,
         wfpDeployedConfig,
@@ -341,9 +351,11 @@ function isWorkerModule(rootRelativeName: string): boolean {
 }
 
 function isModuleFile(rootRelativeName: string): boolean {
-  return rootRelativeName.endsWith(".js") ||
+  return (
+    rootRelativeName.endsWith(".js") ||
     rootRelativeName.endsWith(".mjs") ||
-    rootRelativeName.endsWith(".wasm");
+    rootRelativeName.endsWith(".wasm")
+  );
 }
 
 function moduleContentType(name: string): string {

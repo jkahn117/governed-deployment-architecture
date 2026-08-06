@@ -1,7 +1,12 @@
 import { getTenantQuotaUsageResponseSchema } from "@gda/contracts";
-import type { Services } from "../compose.js";
-import { defaultAiRequestLimit, deploymentQuotaWindowHours, prototypeQuotaLimits } from "../config.js";
+
 import type { JsonResult } from "../api/json.js";
+import type { Services } from "../compose.js";
+import {
+  defaultAiRequestLimit,
+  deploymentQuotaWindowHours,
+  prototypeQuotaLimits,
+} from "../config.js";
 import type { CallerContext } from "../identity.js";
 import type { AiGatekeeperBinding } from "../platforms/ai-gateway.js";
 import type { ControlPlaneRepository } from "../platforms/repository/repository.js";
@@ -71,7 +76,7 @@ async function readTenantAiRequestCount(input: {
   const aiGrantedApps = apps.filter((appRecord) =>
     appRecord.capabilityGrants.some(
       (grant) => grant.capability === "ai" && grant.status === "enabled",
-    )
+    ),
   );
 
   if (aiGrantedApps.length === 0) {

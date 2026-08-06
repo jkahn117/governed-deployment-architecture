@@ -7,8 +7,6 @@ import {
   createAppResponseSchema,
   diffAppSourceRequestSchema,
   diffAppSourceResponseSchema,
-  enqueueMockArtifactsPushRequestSchema,
-  enqueueMockArtifactsPushResponseSchema,
   findBuildAttemptBySourceRequestSchema,
   findBuildAttemptBySourceResponseSchema,
   getAppConfigRequestSchema,
@@ -41,8 +39,6 @@ import {
   prepareSourceRepositoryResponseSchema,
   queryAppDatabaseRequestSchema,
   queryAppDatabaseResponseSchema,
-  simulateSourcePushRequestSchema,
-  simulateSourcePushResponseSchema,
 } from "@gda/contracts";
 import { z } from "zod";
 
@@ -96,10 +92,7 @@ export type OperationDefinition<
 // Identity helper that preserves each entry's concrete schema types (a plain
 // object literal would otherwise widen them and break per-handler request typing
 // in the control plane).
-function defineOperation<
-  RequestSchema extends z.ZodTypeAny,
-  ResponseSchema extends z.ZodTypeAny,
->(
+function defineOperation<RequestSchema extends z.ZodTypeAny, ResponseSchema extends z.ZodTypeAny>(
   definition: OperationDefinition<RequestSchema, ResponseSchema>,
 ): OperationDefinition<RequestSchema, ResponseSchema> {
   return definition;
@@ -109,9 +102,9 @@ function defineOperation<
 const commitShaPattern = /^[0-9a-f]{40}$/;
 
 // The catalog. Order here is the order surfaces iterate; it does not affect
-// behavior. Operations with an `mcp` spec are LLM-exposed; simulateSourcePush,
-// getCurrentBuildForApp, approveBuild (human-only), getBuildSessionSnapshot
-// (used by the composite watch_build tool), and the Artifacts shim are HTTP-only.
+// behavior. Operations with an `mcp` spec are LLM-exposed; getCurrentBuildForApp,
+// approveBuild (human-only), and getBuildSessionSnapshot (used by the composite
+// watch_build tool) are HTTP-only.
 export const operationCatalog = {
   listTemplates: defineOperation({
     requestSchema: listTemplatesRequestSchema,
@@ -167,13 +160,13 @@ export const operationCatalog = {
           "input slug is the app's user-facing route; do not invent another slug.",
         inputSchema: {
           name: z.string().describe("Human-readable app name."),
-          slug: z.string().describe(
-            "User-chosen URL-safe app slug, for example customer-demo. This is the public route identity.",
-          ),
-          templateId: z.string().describe("Template id returned by list_templates."),
-          templateVersionId: z
+          slug: z
             .string()
-            .describe("Template version id returned by list_templates."),
+            .describe(
+              "User-chosen URL-safe app slug, for example customer-demo. This is the public route identity.",
+            ),
+          templateId: z.string().describe("Template id returned by list_templates."),
+          templateVersionId: z.string().describe("Template version id returned by list_templates."),
         },
         toRequestBody: (input) => ({
           name: input.name,
@@ -251,12 +244,6 @@ export const operationCatalog = {
         toRequestBody: (input) => ({ appId: input.appId }),
       },
     },
-  }),
-  simulateSourcePush: defineOperation({
-    requestSchema: simulateSourcePushRequestSchema,
-    responseSchema: simulateSourcePushResponseSchema,
-    human: false,
-    surfaces: {},
   }),
   findBuildAttemptBySource: defineOperation({
     requestSchema: findBuildAttemptBySourceRequestSchema,
@@ -350,14 +337,6 @@ export const operationCatalog = {
   getBuildSessionSnapshot: defineOperation({
     requestSchema: getBuildSessionSnapshotRequestSchema,
     responseSchema: getBuildSessionSnapshotResponseSchema,
-    human: false,
-    surfaces: {},
-  }),
-  // SHIM(artifacts): mock Artifacts push entry point; HTTP-only, removed when
-  // real Artifacts push events reach the queue.
-  enqueueMockArtifactsPush: defineOperation({
-    requestSchema: enqueueMockArtifactsPushRequestSchema,
-    responseSchema: enqueueMockArtifactsPushResponseSchema,
     human: false,
     surfaces: {},
   }),

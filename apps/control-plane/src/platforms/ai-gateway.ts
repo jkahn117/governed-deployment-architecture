@@ -70,13 +70,7 @@ export function createGatekeeperAiCapabilityDeprovisioner(
   };
 }
 
-/**
- * Deterministic in-process provisioner for Node tests and unconfigured local dev.
- *
- * SHIM(ai-gatekeeper-binding): exercises the capability-grant path without a live
- * service binding. The real Worker binding is used whenever `AI_GATEKEEPER` is
- * available in the control-plane environment.
- */
+// No-op provisioner for tests; the real binding is used in production.
 export function createStubAiCapabilityProvisioner(): AiCapabilityProvisioner {
   return {
     async provision(input): Promise<ProvisionAiCapabilityResult> {
@@ -85,15 +79,12 @@ export function createStubAiCapabilityProvisioner(): AiCapabilityProvisioner {
   };
 }
 
-/** Selects the AI provisioner for the current control-plane runtime. */
+/** Selects the AI provisioner: binding-backed when AI_GATEKEEPER is present, no-op otherwise. */
 export function resolveAiCapabilityProvisioner(env: unknown): AiCapabilityProvisioner {
   const gatekeeper = getAiGatekeeperBinding(env);
-
-  if (gatekeeper !== undefined) {
-    return createGatekeeperAiCapabilityProvisioner(gatekeeper);
-  }
-
-  return createStubAiCapabilityProvisioner();
+  return gatekeeper !== undefined
+    ? createGatekeeperAiCapabilityProvisioner(gatekeeper)
+    : createStubAiCapabilityProvisioner();
 }
 
 /** Reads the gatekeeper service binding without rejecting callable RPC stubs. */
@@ -104,5 +95,5 @@ export function getAiGatekeeperBinding(env: unknown): AiGatekeeperBinding | unde
 
   const binding = (env as Record<string, unknown>)["AI_GATEKEEPER"];
 
-  return binding === undefined ? undefined : binding as AiGatekeeperBinding;
+  return binding === undefined ? undefined : (binding as AiGatekeeperBinding);
 }

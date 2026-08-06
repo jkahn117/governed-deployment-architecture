@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { compose, resolveBuildSession, type Services } from "../src/compose.js";
-import type {
-  BuildSessionNamespaceBinding,
-  BuildSessionObjectStub,
-  CanonicalBuildWorkflowBinding,
-} from "../src/bindings.js";
+import {
+  compose,
+  resolveBuildSession,
+  type BuildSessionNamespaceBinding,
+  type BuildSessionObjectStub,
+  type CanonicalBuildWorkflowBinding,
+} from "../src/compose.js";
 
 // Minimal mock for the build-session DO namespace. The stub only needs the
 // four methods the BuildSessionObjectStub type picks from the real DO.
@@ -31,7 +32,6 @@ function createMockNamespace(
 }
 
 const mockWorkflow: CanonicalBuildWorkflowBinding = {
-  create: async () => ({ id: "instance-1" }),
   get: async () => ({
     sendEvent: async () => {},
     status: async () => ({ status: "running" }),
@@ -52,7 +52,6 @@ describe("compose", () => {
     expect(services).toBeDefined();
     // Core ports are always resolved (each resolver has a stub/fallback).
     expect(services!.repository).toBeDefined();
-    expect(services!.buildRunner).toBeDefined();
     expect(services!.artifactStore).toBeDefined();
     expect(services!.deployerForTarget).toBeDefined();
     expect(services!.appCapabilities).toBeDefined();
@@ -64,7 +63,7 @@ describe("compose", () => {
     expect(services).toBeDefined();
     expect(services!.buildSessionNamespace).toBeUndefined();
     expect(services!.appRouteCacheInvalidator).toBeUndefined();
-    expect(services!.canonicalBuildWorkflow).toBeUndefined();
+    expect(services!.workflowManager).toBeUndefined();
   });
 
   it("populates buildSessionNamespace when binding is present", async () => {
@@ -82,10 +81,10 @@ describe("compose", () => {
     expect(services?.appRouteCacheInvalidator?.purgeAppRoute).toBeTypeOf("function");
   });
 
-  it("populates canonicalBuildWorkflow when binding is present", async () => {
-    const services = await compose({ CANONICAL_BUILD_WORKFLOW: mockWorkflow });
+  it("resolves CI_WORKFLOW behind the Workflow manager", async () => {
+    const services = await compose({ CI_WORKFLOW: mockWorkflow });
 
-    expect(services?.canonicalBuildWorkflow).toBe(mockWorkflow);
+    expect(services?.workflowManager).toBeDefined();
   });
 
   it("populates controlPlanePublicOrigin when binding is present", async () => {
@@ -100,18 +99,17 @@ describe("compose", () => {
     const services = await compose({
       BUILD_SESSIONS: namespace,
       APP_DIRECTORY: mockAppDirectory,
-      CANONICAL_BUILD_WORKFLOW: mockWorkflow,
+      CI_WORKFLOW: mockWorkflow,
     });
 
     expect(services).toBeDefined();
     expect(services!.repository).toBeDefined();
-    expect(services!.buildRunner).toBeDefined();
     expect(services!.artifactStore).toBeDefined();
     expect(services!.deployerForTarget).toBeDefined();
     expect(services!.appCapabilities).toBeDefined();
     expect(services!.buildSessionNamespace).toBe(namespace);
     expect(services!.appRouteCacheInvalidator).toBeDefined();
-    expect(services!.canonicalBuildWorkflow).toBe(mockWorkflow);
+    expect(services!.workflowManager).toBeDefined();
   });
 });
 

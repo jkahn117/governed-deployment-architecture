@@ -12,11 +12,13 @@ See each package's AGENTS.md for specific guidelines.
 
 - Domain terms: `docs/glossary.md` — fetch only when terminology is unclear
 - Architecture decisions: `docs/adr/*.md` — read individually by number
+- Knowledge management convention: `docs/conventions/decision-artifacts.md` — read at session start; defines where artifacts live, ADR-worthy criteria, and the promotion pipeline
 - Control plane structure: `apps/control-plane/AGENTS.md` — read when working in that package
 - Deployment runbook: `docs/deployment.md` — read only when deploying to live environment
 
 ## Coding
 
+- Follow YAGNI principles.
 - Tailwind v4 + shadcn for UI. Zod v4 for validation. Drizzle for ORM.
 - Include concise comments explaining purpose. New exported APIs, route handlers, in-memory prototype state, policy boundaries, and side-effect placeholders must describe what the code does and why it exists in the prototype. All code modules must include higher-level framing comments so the module's role in the system is clear; trivial blocks may be skipped if the caller documents their purpose.
 - Always use `wrangler types` to generate types for Cloudflare projects, only use `wrangler-types` project if absolutely needed, but explain why.
@@ -30,6 +32,7 @@ See each package's AGENTS.md for specific guidelines.
 ## Workflow
 
 - Read `docs/glossary.md` only when terminology questions arise (not at session start).
+- Read `docs/conventions/decision-artifacts.md` at session start — it defines where artifacts live (`.scratch/` vs `docs/` vs `docs/adr/`), ADR-worthy criteria, and the soft-gate promotion pipeline. Planning and wayfinding work goes in `.scratch/`, never `docs/`.
 - Use `apps/control-plane/AGENTS.md` module map to navigate control plane code without reading files speculatively.
 - Before filing ADRs or changing policy boundaries, check existing ADRs first: `docs/adr/0001` (WFP deploy), `0002` (artifact store), `0003` (D1 lifecycle), `0004` (Artifacts repos).
 - Archive non-durable work (handoffs, runbooks that are superseded) to `docs/archive/` instead of deleting.

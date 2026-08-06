@@ -6,6 +6,7 @@ import {
   type MetricsOverviewResult,
   type MetricsOverviewValues,
 } from "@/lib/metrics-types";
+import { cachedRead, DEFAULT_TTL_SECONDS, tenantScopedKey } from "@/lib/server-cache";
 
 const METRICS_NAMESPACE = "governed-deployment";
 const METRICS_SERVICE_NAME = "app-router";
@@ -38,14 +39,42 @@ const emptyMetrics: MetricsOverviewValues = {
 // write-only and the dashboard owns its reporting credentials.
 //
 // Tenant isolation boundary: WAE rows carry no tenant dimension, so this read can
-// only be scoped by app slug. Callers MUST pass the slugs the caller's tenant owns
-// (resolved from the control plane's already tenant-scoped app list); the query
-// then filters `blob5 IN (...)`. An empty list returns empty metrics WITHOUT
+// only be scoped by an owned app identifier. Callers MUST pass identifiers the
+// caller's tenant owns (resolved from the control plane's already tenant-scoped
+// app list); the query then filters `blob5 IN (...)`. An empty list returns empty metrics WITHOUT
 // querying — there is deliberately no "no filter" fallback, because an unscoped
 // query aggregates every tenant's apps together (the cross-tenant leak this guards
 // against).
+//
+// Caching: the WAE query is the dashboard's slowest read, so it is wrapped in the
+// best-effort Cache API layer (see server-cache.ts). The key is tenant-scoped (via
+// the forwarded `x-gda-tenant-id` header) plus the slug allow-list, horizon, and
+// platformWide flag, so tenant-scoped reads stay isolated and the platform-wide
+// overview is keyed per-caller (an unauthorized caller's miss hits WAE and is
+// denied by the control plane / empty-result, never a cached copy of another
+// tenant's data). Only ok:true results are cached; query failures fall through.
 export async function getMetricsOverview(
-  appSlugs: string[],
+  appMetricKeys: string[],
+  horizon: MetricsHorizon = DEFAULT_METRICS_HORIZON,
+  options: { platformWide?: boolean } = {},
+): Promise<MetricsOverviewResult> {
+  const key = await tenantScopedKey(
+    "metrics",
+    appMetricKeys.join("|"),
+    horizon,
+    String(options.platformWide === true),
+  );
+  return cachedRead(
+    key,
+    DEFAULT_TTL_SECONDS,
+    () => readMetricsOverview(appMetricKeys, horizon, options),
+    (r) => r.ok,
+  );
+}
+
+// Uncached WAE read; see getMetricsOverview above for the cached public entry.
+async function readMetricsOverview(
+  appMetricKeys: string[],
   horizon: MetricsHorizon = DEFAULT_METRICS_HORIZON,
   options: { platformWide?: boolean } = {},
 ): Promise<MetricsOverviewResult> {
@@ -53,7 +82,7 @@ export async function getMetricsOverview(
 
   // No owned apps -> nothing this tenant may see. Short-circuit so we never emit
   // an unfiltered query that would read other tenants' rows.
-  if (!options.platformWide && appSlugs.length === 0) {
+  if (!options.platformWide && appMetricKeys.length === 0) {
     return {
       ok: true,
       values: emptyMetrics,
@@ -84,7 +113,7 @@ export async function getMetricsOverview(
   const dataset = resolveMetricsDataset(metricsEnv.APP_ROUTER_METRICS_DATASET);
   const query = buildMetricsOverviewSql({
     dataset,
-    appSlugs,
+    appMetricKeys,
     windowSql: horizonConfig.sql,
     platformWide: options.platformWide === true,
   });
@@ -169,18 +198,18 @@ function resolveMetricsDataset(configuredDataset: string | undefined): string {
 }
 
 // Builds the overview query. Tenant pages are always scoped to a non-empty
-// app-slug allow-list (`blob5 IN (...)`); the platform overview passes
+// app-identifier allow-list (`blob5 IN (...)`); the platform overview passes
 // `platformWide` to intentionally skip that filter for the SHIM(admin-auth)
 // prototype page.
 function buildMetricsOverviewSql(input: {
   dataset: string;
-  appSlugs: string[];
+  appMetricKeys: string[];
   windowSql: string;
   platformWide: boolean;
 }): string {
   const appFilter = input.platformWide
     ? ""
-    : `AND blob5 IN (${input.appSlugs.map(sqlString).join(", ")})`;
+    : `AND blob5 IN (${input.appMetricKeys.map(sqlString).join(", ")})`;
 
   return `
 SELECT

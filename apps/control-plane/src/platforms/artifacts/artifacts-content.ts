@@ -33,9 +33,7 @@ export async function decodeArtifactsBlob(
   value: unknown,
   maxBytes: number,
 ): Promise<
-  | { kind: "missing" }
-  | { kind: "binary" }
-  | { kind: "text"; contents: string; truncated: boolean }
+  { kind: "missing" } | { kind: "binary" } | { kind: "text"; contents: string; truncated: boolean }
 > {
   if (value === null || value === undefined) {
     return { kind: "missing" };
@@ -78,9 +76,9 @@ async function coerceBlobToBytes(value: unknown): Promise<Uint8Array | undefined
 
   // Web Blob from the Artifacts RPC stub (constructor name "Blob").
   if (
-    typeof value === "object"
-    && value !== null
-    && typeof (value as { arrayBuffer?: unknown }).arrayBuffer === "function"
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as { arrayBuffer?: unknown }).arrayBuffer === "function"
   ) {
     const buffer = await (value as { arrayBuffer(): Promise<ArrayBuffer> }).arrayBuffer();
     return new Uint8Array(buffer);

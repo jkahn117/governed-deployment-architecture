@@ -1,15 +1,12 @@
-import {
-  type App,
-  type ArchiveAppRequest,
-  archiveAppResponseSchema,
-} from "@gda/contracts";
+import { type App, type ArchiveAppRequest, archiveAppResponseSchema } from "@gda/contracts";
 import { evaluateArchiveAppPolicy } from "@gda/policy";
-import type { Services } from "../../compose.js";
+
 import { type JsonResult, notFound, serviceUnavailable } from "../../api/json.js";
+import type { Services } from "../../compose.js";
 import type { CallerContext } from "../../identity.js";
-import { withPolicyGate } from "../../policy.js";
-import type { ControlPlaneRepository } from "../../platforms/repository/repository.js";
 import { createId } from "../../lib.js";
+import type { ControlPlaneRepository } from "../../platforms/repository/repository.js";
+import { withPolicyGate } from "../../policy.js";
 
 const cleanupWorkflowId = (appId: string): string => `archive-app-${appId}`;
 
@@ -126,8 +123,8 @@ export async function archiveApp(input: {
       });
     }
   } else if (
-    appRecord.archiveCleanup?.status === "pending"
-    || appRecord.archiveCleanup?.status === "running"
+    appRecord.archiveCleanup?.status === "pending" ||
+    appRecord.archiveCleanup?.status === "running"
   ) {
     try {
       const instance = await workflow.get(workflowInstanceId);
@@ -156,10 +153,7 @@ export async function archiveApp(input: {
   };
 }
 
-async function requireArchivedApp(
-  repository: ControlPlaneRepository,
-  appId: string,
-): Promise<App> {
+async function requireArchivedApp(repository: ControlPlaneRepository, appId: string): Promise<App> {
   const appRecord = await repository.getApp(appId);
   if (appRecord === undefined || appRecord.status !== "archived") {
     throw new Error(`archived app was not found after lifecycle transition: ${appId}`);

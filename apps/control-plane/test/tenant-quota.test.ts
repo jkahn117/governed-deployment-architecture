@@ -9,12 +9,14 @@ import { createInMemoryControlPlaneRepository } from "../src/platforms/repositor
 describe("tenant quota usage", () => {
   it("includes AI request usage when the tenant has an enabled AI grant", async () => {
     const repository = createInMemoryControlPlaneRepository();
-    await repository.saveApp(createAppRecord({
-      id: "app-1",
-      capabilityGrants: [
-        { capability: "ai", resourceRef: "app-1", status: "enabled", grantedAt: timestamp },
-      ],
-    }));
+    await repository.saveApp(
+      createAppRecord({
+        id: "app-1",
+        capabilityGrants: [
+          { capability: "ai", resourceRef: "app-1", status: "enabled", grantedAt: timestamp },
+        ],
+      }),
+    );
     const gatekeeper = {
       async initQuota() {
         return { appId: "app-1", tenantId: "tenant-1", used: 0, limit: 10 };
@@ -54,11 +56,13 @@ describe("tenant quota usage", () => {
   it("excludes archived apps from active-app usage", async () => {
     const repository = createInMemoryControlPlaneRepository();
     await repository.saveApp(createAppRecord({ id: "app-active", capabilityGrants: [] }));
-    await repository.saveApp(createAppRecord({
-      id: "app-archived",
-      status: "archived",
-      capabilityGrants: [],
-    }));
+    await repository.saveApp(
+      createAppRecord({
+        id: "app-archived",
+        status: "archived",
+        capabilityGrants: [],
+      }),
+    );
 
     const result = await getTenantQuotaUsage({
       repository,

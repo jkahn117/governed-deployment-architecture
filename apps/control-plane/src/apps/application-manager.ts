@@ -10,35 +10,22 @@ import {
   type MintSourceRepositoryCredentialRequest,
   type PrepareSourceRepositoryRequest,
 } from "@gda/contracts";
-import {
-  evaluateCreateAppPolicy,
-  evaluatePrepareSourceRepositoryPolicy,
-} from "@gda/policy";
+import { evaluateCreateAppPolicy, evaluatePrepareSourceRepositoryPolicy } from "@gda/policy";
 import { templateVersions, templates } from "@gda/template-registry";
+
+import { badGateway, conflict, type JsonResult, forbidden, notFound } from "../api/json.js";
+import type { Services } from "../compose.js";
 import { prototypeQuotaLimits } from "../config.js";
-import { createId, logger } from "../lib.js";
-import { createSubdomainAppUrl } from "../platforms/deploy/identities.js";
 import type { CallerContext } from "../identity.js";
-import {
-  badGateway,
-  conflict,
-  type JsonResult,
-  forbidden,
-  notFound,
-  serviceUnavailable,
-} from "../api/json.js";
+import { createId } from "../lib.js";
+import { createSubdomainAppUrl } from "../platforms/deploy/identities.js";
 import type { ControlPlaneRepository } from "../platforms/repository/repository.js";
 import { withPolicyGate } from "../policy.js";
 import { loadApp, loadOwnedApp, resolveTemplateFacts } from "./app-access.js";
-import type { ArtifactsManager } from "../platforms/artifacts/artifacts-manager.js";
-import type { Services } from "../compose.js";
 import {
   mintSourceRepositoryCredentialForApp,
   prepareSourceRepositoryForApp,
 } from "./source-repositories.js";
-
-// Scoped sub-logger for the Application Manager service.
-const log = logger.withComponent("application-manager");
 
 /**
  * Application Manager service for the control-plane prototype.
@@ -88,7 +75,7 @@ export async function createApp(input: {
   request: CreateAppRequest;
   services: Services;
 }): Promise<JsonResult> {
-  const { repository, caller, request, services } = input;
+  const { repository, caller, request } = input;
   const template = templates.find((candidate) => candidate.id === request.templateId);
   const templateVersion = templateVersions.find(
     (candidate) => candidate.id === request.templateVersionId,
@@ -241,34 +228,20 @@ export async function prepareSourceRepository(input: {
   }
 
   // Repository preparation is idempotent and can mint a fresh short-lived credential.
-  const preparedRepository = await prepareSourceRepositoryForApp({ appRecord, artifactsManager: services.artifactsManager });
+  const preparedRepository = await prepareSourceRepositoryForApp({
+    appRecord,
+    artifactsManager: services.artifactsManager,
+  });
   const repositoryCoordinates = { ...preparedRepository.sourceRepository };
   delete repositoryCoordinates.preparationReadyAt;
   const updatedApp: App = {
     ...appRecord,
-    // Save coordinates without the readiness marker until required wiring succeeds.
+    // Persist durable coordinates first; readiness is stamped after this write.
     sourceRepository: repositoryCoordinates,
     updatedAt: now,
   };
 
   await repository.saveApp(updatedApp);
-  // The repo-level push-event subscription is required for any Git push to ever
-  // start a build, so we ensure it inline (awaited) rather than as request-tail
-  // `waitUntil` work. The MCP surface invokes operations through an internal
-  // sub-request that carries no ExecutionContext, so `waitUntil` was a silent
-  // no-op there and the subscription was never created. Awaiting trades a little
-  // latency on prepare for a side effect that reliably runs (and logs) in-request.
-  if (preparedRepository.requiresPushEventWiring) {
-    try {
-      await ensureArtifactsPushSubscriptionForApp({ artifactsManager: services.artifactsManager, app: updatedApp });
-    } catch (error: unknown) {
-      return serviceUnavailable(
-        "source repository Git push wiring failed; retry prepareSourceRepository",
-        { retryable: true },
-      );
-    }
-  }
-
   const readyApp: App = {
     ...updatedApp,
     sourceRepository: {
@@ -277,7 +250,7 @@ export async function prepareSourceRepository(input: {
     },
   };
 
-  // The readiness marker is durable, so later instructions cannot hide a failed retry.
+  // Coordinates + lineage are durable; readiness does not encode subscription state.
   await repository.saveApp(readyApp);
 
   return {
@@ -288,55 +261,6 @@ export async function prepareSourceRepository(input: {
       credential: preparedRepository.credential,
     }),
   };
-}
-
-// Ensures the repo-level Artifacts `pushed` -> queue subscription exists for the
-// app's prepared source repository. Runs after the repo coordinates are durable
-// and is awaited by the caller so the side effect reliably completes within the
-// request. A wiring failure is logged and propagated so preparation cannot report
-// ready, while the durable coordinates make re-running preparation safe.
-async function ensureArtifactsPushSubscriptionForApp(input: {
-  artifactsManager: ArtifactsManager | undefined;
-  app: App;
-}): Promise<void> {
-  const sourceRepository = input.app.sourceRepository;
-
-  if (sourceRepository === undefined) {
-    log.warn("artifacts push subscription not attempted: app has no source repository", {
-      appId: input.app.id,
-      tenantId: input.app.tenantId,
-    });
-
-    return;
-  }
-
-  log.info("artifacts push subscription ensuring", {
-    appId: input.app.id,
-    tenantId: input.app.tenantId,
-    artifactsNamespace: sourceRepository.artifactsNamespace,
-    repositoryName: sourceRepository.repositoryName,
-  });
-
-  try {
-    const artifacts = input.artifactsManager;
-    if (artifacts === undefined) {
-      throw new Error("ARTIFACTS binding was not available");
-    }
-    await artifacts.ensureRepositoryPushSubscription({
-      namespace: sourceRepository.artifactsNamespace,
-      repositoryName: sourceRepository.repositoryName ?? input.app.slug,
-    });
-  } catch (error: unknown) {
-    log.error("artifacts push subscription setup failed", {
-      appId: input.app.id,
-      tenantId: input.app.tenantId,
-      artifactsNamespace: sourceRepository.artifactsNamespace,
-      repositoryName: sourceRepository.repositoryName ?? input.app.slug,
-      error: error instanceof Error ? error.message : String(error),
-    });
-
-    throw error;
-  }
 }
 
 // Mints a fresh short-lived Git credential for an existing app source repository.

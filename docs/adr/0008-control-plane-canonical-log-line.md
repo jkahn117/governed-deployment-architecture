@@ -176,10 +176,7 @@ import { logger } from "./logger.js";
 registerHealthRoutes(controlPlane);
 controlPlane.use("*", injectLogger(logger, { wideEvent: true }));
 controlPlane.use("/operations/*", createAuthMiddleware());
-controlPlane.use(
-  "/operations/*",
-  createRepositoryMiddleware(resolveRepository),
-);
+controlPlane.use("/operations/*", createRepositoryMiddleware(resolveRepository));
 registerOperations(controlPlane);
 registerMcpRoutes(controlPlane);
 ```

@@ -6,7 +6,7 @@ import { createSubdomainAppUrl, createWfpScriptName } from "./identities.js";
  * Deterministic in-process Deployer.
  *
  * SHIM(deploy): used when no Workers-for-Platforms binding/credentials are
- * present — Node unit tests, the in-process smoke runner, and `wrangler dev`
+ * present — Node unit tests and `wrangler dev`
  * without a provisioned dispatch namespace. It performs no real upload; it
  * returns a deterministic, clearly-fake subdomain URL in the shape the real
  * adapter will produce (`https://<slug>.<router-host>/`, per ADR-0001 as updated

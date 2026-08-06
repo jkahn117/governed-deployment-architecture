@@ -20,9 +20,20 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+// Reads a non-empty string property from a record, returning undefined when
+// absent, empty, or not a string. Used by compose.ts for env var reads.
+export function readNonEmptyString(
+  record: Record<string, unknown>,
+  key: string,
+): string | undefined {
+  const value = record[key];
+  if (typeof value !== "string" || value.trim() === "") return undefined;
+  return value;
+}
+
 // Singleton logger for the control-plane Worker. HTTP middleware enriches it
-// with correlation ID + CF properties per request; background surfaces (queue,
-// workflow, DO) use child() for per-invocation isolation.
+// with correlation ID + CF properties per request; background surfaces (Workflow
+// and DO) use child() for per-invocation isolation.
 export const logger = new Logger({
   serviceName: "gda-control-plane",
   logLevel: "INFO",

@@ -17,7 +17,7 @@ import type {
  * side effects and touches no Cloudflare bindings, so the Workflow entrypoint and
  * the Node test suite import the same factories. Orchestration (driving the build
  * runner, persisting, writing the Durable Object, evaluating promotion policy)
- * lives in the control-plane Worker under `apps/control-plane/src/orchestrator/`.
+ * lives in the control-plane Worker under `apps/control-plane/src/builds/`.
  *
  * The surface is a set of per-stage transition factories the orchestrator
  * composes as a build actually runs: the queued lifecycle, per-stage progress and
@@ -43,7 +43,7 @@ export type CanonicalBuildWorkflowPayload = Omit<QueuedBuildLifecycleInput, "eve
   // system-triggered queue events may only have a stable actor id.
   actorUsername?: string;
   // Real Artifacts push events carry the previous commit. The build runner uses
-  // it to diff before..after after checkout; simulateSourcePush leaves it absent.
+  // it to diff before..after after checkout.
   beforeCommitSha?: string;
   // Observability-only metadata; optional for durable Workflow payload compatibility.
   diagnostics?: DiagnosticMetadata;
@@ -158,7 +158,7 @@ export const prototypeCanonicalBuildStages = [
   },
 ] as const;
 
-export type PrototypeCanonicalBuildStage = typeof prototypeCanonicalBuildStages[number]["stage"];
+export type PrototypeCanonicalBuildStage = (typeof prototypeCanonicalBuildStages)[number]["stage"];
 
 // ---- Immutable identity builders ----
 
@@ -443,7 +443,9 @@ export function createSourceChangeSummaryEvent(input: {
 // ---- Internal helpers ----
 
 // Looks up the stage descriptor, throwing on an unknown stage to fail loudly.
-function findStage(stage: PrototypeCanonicalBuildStage): typeof prototypeCanonicalBuildStages[number] {
+function findStage(
+  stage: PrototypeCanonicalBuildStage,
+): (typeof prototypeCanonicalBuildStages)[number] {
   const descriptor = prototypeCanonicalBuildStages.find((candidate) => candidate.stage === stage);
 
   if (descriptor === undefined) {

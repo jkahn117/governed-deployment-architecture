@@ -1,18 +1,12 @@
 "use client";
 
-import { useState, useTransition } from "react";
-import { ScrollText } from "lucide-react";
 import type { AppLogEntry } from "@gda/contracts";
+import { ScrollText } from "lucide-react";
+import { useState, useTransition } from "react";
 
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
 import { LocalTime } from "@/components/local-time";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { getAppLogsAction } from "@/lib/actions";
 
 /**
@@ -65,12 +59,7 @@ export function AppLogsPanel({
               Recent console output from this app, captured by the Tail Worker. Newest first.
             </CardDescription>
           </div>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={refresh}
-            disabled={pending}
-          >
+          <Button variant="outline" size="sm" onClick={refresh} disabled={pending}>
             {pending ? "Refreshing…" : "Refresh"}
           </Button>
         </div>
@@ -91,7 +80,7 @@ export function AppLogsPanel({
                 <tr>
                   <th className="px-3 py-2 font-medium whitespace-nowrap">Time</th>
                   <th className="px-3 py-2 font-medium">Level</th>
-                  <th className="px-3 py-2 font-medium w-full">Message</th>
+                  <th className="w-full px-3 py-2 font-medium">Message</th>
                 </tr>
               </thead>
               <tbody>
@@ -112,7 +101,7 @@ function LogRow({ log }: { log: AppLogEntry }) {
   return (
     <tr className="border-t align-top">
       {/* Viewer-local timestamp via LocalTime (SSR runtime is UTC). */}
-      <td className="px-3 py-2 whitespace-nowrap text-muted-foreground">
+      <td className="text-muted-foreground px-3 py-2 whitespace-nowrap">
         <LocalTime value={log.timestamp} />
       </td>
       <td className="px-3 py-2 whitespace-nowrap">

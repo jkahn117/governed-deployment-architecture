@@ -55,7 +55,12 @@ describe("WfpWorkerDeployer", () => {
       appVersionId: "version-1",
       artifactIdentity,
       capabilityGrants: [
-        { capability: "d1", resourceRef: "db-uuid-123", status: "enabled", grantedAt: "2026-06-15T00:00:00.000Z" },
+        {
+          capability: "d1",
+          resourceRef: "db-uuid-123",
+          status: "enabled",
+          grantedAt: "2026-06-15T00:00:00.000Z",
+        },
       ],
     });
 
@@ -77,11 +82,7 @@ describe("WfpWorkerDeployer", () => {
           { type: "assets", name: "ASSETS" },
           { type: "d1", name: "DB", id: "db-uuid-123" },
         ],
-        tags: [
-          "tenant:tenant-1",
-          "app_id:app-1",
-          "app_name:quiet-panda-1234abcd",
-        ],
+        tags: ["tenant:tenant-1", "app_id:app-1", "app_name:quiet-panda-1234abcd"],
       },
     });
     // Verify the JWT is NOT present in the persisted config.
@@ -116,18 +117,18 @@ describe("WfpWorkerDeployer", () => {
           { type: "assets", name: "ASSETS" },
           { type: "d1", name: "DB", id: "db-uuid-123" },
         ],
-        tags: [
-          "tenant:tenant-1",
-          "app_id:app-1",
-          "app_name:quiet-panda-1234abcd",
-        ],
+        tags: ["tenant:tenant-1", "app_id:app-1", "app_name:quiet-panda-1234abcd"],
       },
     });
     const updateCall = wfpClient.calls[2] as {
       modules: Array<{ name: string; contentType: string; source: string }>;
     };
     expect(updateCall.modules).toEqual([
-      { name: "_worker.js", contentType: "application/javascript+module", source: expect.any(String) },
+      {
+        name: "_worker.js",
+        contentType: "application/javascript+module",
+        source: expect.any(String),
+      },
     ]);
   });
 
@@ -194,7 +195,12 @@ describe("WfpWorkerDeployer", () => {
       appVersionId: "version-1",
       artifactIdentity,
       capabilityGrants: [
-        { capability: "ai", resourceRef: "app-1", status: "enabled", grantedAt: "2026-07-06T00:00:00.000Z" },
+        {
+          capability: "ai",
+          resourceRef: "app-1",
+          status: "enabled",
+          grantedAt: "2026-07-06T00:00:00.000Z",
+        },
       ],
     });
 
@@ -240,7 +246,12 @@ describe("WfpWorkerDeployer", () => {
       appVersionId: "version-1",
       artifactIdentity,
       capabilityGrants: [
-        { capability: "d1", resourceRef: "db-uuid-123", status: "paused", grantedAt: "2026-06-15T00:00:00.000Z" },
+        {
+          capability: "d1",
+          resourceRef: "db-uuid-123",
+          status: "paused",
+          grantedAt: "2026-06-15T00:00:00.000Z",
+        },
       ],
     });
 
@@ -280,7 +291,8 @@ describe("WfpWorkerDeployer", () => {
 
     expect(result).toMatchObject({
       status: "failed",
-      message: "worker-app artifact is missing a supported entry module (_worker.js or server/index.js)",
+      message:
+        "worker-app artifact is missing a supported entry module (_worker.js or server/index.js)",
     });
     expect(wfpClient.calls).toEqual([]);
   });
@@ -300,13 +312,16 @@ describe("WfpWorkerDeployer", () => {
       wfpClient,
       readArtifactArchive: async () => [
         { path: "server/index.js", bytes: new TextEncoder().encode("import './chunk.js';") },
-        { path: "server/chunk.js", bytes: new TextEncoder().encode("export {};" ) },
+        { path: "server/chunk.js", bytes: new TextEncoder().encode("export {};") },
         { path: "server/wrangler.json", bytes: new TextEncoder().encode("{}") },
         { path: "client/favicon.svg", bytes: new TextEncoder().encode("<svg />") },
-        { path: "client/_next/static/app.js", bytes: new TextEncoder().encode("console.log('client');") },
+        {
+          path: "client/_next/static/app.js",
+          bytes: new TextEncoder().encode("console.log('client');"),
+        },
         { path: "client/.assetsignore", bytes: new TextEncoder().encode("**/.git") },
       ],
-      hashAsset: (input) => input.path === "favicon.svg" ? "favicon-hash" : "client-js-hash",
+      hashAsset: (input) => (input.path === "favicon.svg" ? "favicon-hash" : "client-js-hash"),
     });
 
     const result = await deployer.deploy({

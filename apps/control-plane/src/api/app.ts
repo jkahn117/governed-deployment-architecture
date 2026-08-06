@@ -1,5 +1,7 @@
 import { Hono, type MiddlewareHandler } from "hono";
-import { registerOperations } from "./registry.js";
+
+import { createHttpDiagnostics } from "../diagnostics.js";
+import { logger } from "../lib.js";
 import {
   type ControlPlaneHono,
   type ControlPlaneRepositoryResolver,
@@ -8,8 +10,7 @@ import {
   createRepositoryMiddleware,
 } from "./auth.js";
 import { handleControlPlaneMcpRequest } from "./mcp.js";
-import { logger } from "../lib.js";
-import { createHttpDiagnostics } from "../diagnostics.js";
+import { registerOperations } from "./registry.js";
 
 /**
  * Hono HTTP shell for the governed deployment control plane prototype.

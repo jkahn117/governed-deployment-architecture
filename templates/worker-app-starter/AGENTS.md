@@ -2,9 +2,9 @@
 
 - This is the prototype's first **worker-app** template (Hono API + D1 + Vite SPA).
 - The build must emit the platform contract: `dist/_worker.js` + `dist/index.html`
-  + `dist/assets/` + `dist/migrations/` (see migrations below). Keep
-  `scripts/shape-dist.ts` aligned with the `@cloudflare/vite-plugin` output when
-  bumping versions.
+  - `dist/assets/` + `dist/migrations/` (see migrations below). Keep
+    `scripts/shape-dist.ts` aligned with the `@cloudflare/vite-plugin` output when
+    bumping versions.
 - **Database migrations** (ADR-0003): the schema lives in numbered SQL files
   under `migrations/`. `shape-dist` copies them into `dist/migrations/` so they
   travel in the built artifact; the control plane applies them in filename order

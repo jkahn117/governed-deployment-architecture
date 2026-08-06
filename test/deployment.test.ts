@@ -3,8 +3,10 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+
 import {
   deploymentConfigFiles,
+  getDeploymentValues,
   isConfirmedMissingResource,
   prepareDeploymentConfigs,
   probeEndpoint,
@@ -19,7 +21,10 @@ test("prepareDeploymentConfigs creates missing files and preserves existing oper
     for (const relativeConfigPath of deploymentConfigFiles) {
       const configDirectory = path.dirname(path.join(repoRoot, relativeConfigPath));
       await mkdir(configDirectory, { recursive: true });
-      await writeFile(path.join(configDirectory, "wrangler.example.jsonc"), `{ "name": "example" }\n`);
+      await writeFile(
+        path.join(configDirectory, "wrangler.example.jsonc"),
+        `{ "name": "example" }\n`,
+      );
     }
 
     const preservedPath = path.join(repoRoot, deploymentConfigFiles[0]);
@@ -56,6 +61,27 @@ test("validateDeploymentConfigs reports cross-Worker drift and disabled publishi
   ]);
 });
 
+test("validateDeploymentConfigs rejects CI account and backup bucket drift", () => {
+  const configs = validConfigs();
+  const controlVars = configs.controlPlane.vars as Record<string, string>;
+  controlVars.CLOUDFLARE_ACCOUNT_ID = "other-account";
+  controlVars.BACKUP_BUCKET_NAME = "other-backups";
+
+  const failures = validateDeploymentConfigs(configs)
+    .filter((result) => result.status === "fail")
+    .map((result) => result.message);
+
+  assert.ok(failures.includes("control-plane and CI account ids match"));
+  assert.ok(failures.includes("CI backup bucket binding matches BACKUP_BUCKET_NAME"));
+});
+
+test("getDeploymentValues extracts both R2 buckets by binding name", () => {
+  const values = getDeploymentValues(validConfigs());
+
+  assert.equal(values.r2BucketName, "gda-artifact-archives");
+  assert.equal(values.backupR2BucketName, "gda-ci-workspace-backups");
+});
+
 test("validateDeploymentConfigs rejects missing wildcard routes and host suffix drift", () => {
   const configs = validConfigs();
   configs.appRouter.routes = [{ pattern: "apps.acme.test", custom_domain: true }];
@@ -80,25 +106,52 @@ test("validateDeploymentConfigs rejects wildcard routes assigned to the wrong zo
     .filter((result) => result.status === "fail")
     .map((result) => result.message);
 
-  assert.ok(failures.includes("control-plane preview wildcard route matches its preview hostname and zone"));
+  assert.ok(
+    failures.includes("control-plane preview wildcard route matches its preview hostname and zone"),
+  );
   assert.ok(failures.includes("preview and app wildcard routes target the same zone"));
 });
 
 test("isConfirmedMissingResource rejects ambiguous failures", () => {
   assert.equal(
-    isConfirmedMissingResource("r2-bucket", "", "The specified bucket does not exist. [code: 10006]"),
+    isConfirmedMissingResource(
+      "r2-bucket",
+      "",
+      "The specified bucket does not exist. [code: 10006]",
+    ),
     true,
   );
-  assert.equal(isConfirmedMissingResource("queue", "", "Authentication failed"), false);
-  assert.equal(isConfirmedMissingResource("dispatch-namespace", "", "Network host not found"), false);
+  assert.equal(
+    isConfirmedMissingResource("dispatch-namespace", "", "Network host not found"),
+    false,
+  );
 });
 
 test("probeEndpoint requires a 401 Managed OAuth challenge", async () => {
-  const passingFetcher = async () => new Response(null, { status: 401, headers: { "WWW-Authenticate": "Bearer" } });
+  const passingFetcher = async () =>
+    new Response(null, { status: 401, headers: { "WWW-Authenticate": "Bearer" } });
   const redirectingFetcher = async () => new Response(null, { status: 302 });
 
-  assert.equal((await probeEndpoint(passingFetcher as typeof fetch, "https://control.test/mcp", "managed-oauth")).status, "pass");
-  assert.equal((await probeEndpoint(redirectingFetcher as typeof fetch, "https://control.test/mcp", "managed-oauth")).status, "fail");
+  assert.equal(
+    (
+      await probeEndpoint(
+        passingFetcher as typeof fetch,
+        "https://control.test/mcp",
+        "managed-oauth",
+      )
+    ).status,
+    "pass",
+  );
+  assert.equal(
+    (
+      await probeEndpoint(
+        redirectingFetcher as typeof fetch,
+        "https://control.test/mcp",
+        "managed-oauth",
+      )
+    ).status,
+    "fail",
+  );
 });
 
 function validConfigs(): DeploymentConfigSet {
@@ -117,23 +170,23 @@ function validConfigs(): DeploymentConfigSet {
         TEAM_DOMAIN: "https://acme.cloudflareaccess.com",
         POLICY_AUD: "audience",
         CONTROL_PLANE_ACCOUNT_ID: "account-id",
+        CLOUDFLARE_ACCOUNT_ID: "account-id",
+        BACKUP_BUCKET_NAME: "gda-ci-workspace-backups",
         CONTROL_PLANE_PUBLIC_ORIGIN: "https://control.acme.test",
         DASHBOARD_BASE_URL: "https://dashboard.acme.test",
         APP_ROUTER_BASE_URL: "https://apps.acme.test",
         SANDBOX_PREVIEW_HOSTNAME: "preview.acme.test",
         WFP_DEPLOY_ENABLED: "true",
         WFP_DISPATCH_NAMESPACE: "gda-production",
-        ARTIFACTS_PUSH_QUEUE_NAME: "gda-artifacts-push-events",
       },
       routes: [
         { pattern: "control.acme.test", custom_domain: true },
         { pattern: "*.preview.acme.test/*", zone_name: "acme.test" },
       ],
-      r2_buckets: [{ bucket_name: "gda-artifact-archives" }],
-      queues: {
-        producers: [{ queue: "gda-artifacts-push-events" }],
-        consumers: [{ queue: "gda-artifacts-push-events" }],
-      },
+      r2_buckets: [
+        { binding: "BACKUP_BUCKET", bucket_name: "gda-ci-workspace-backups" },
+        { binding: "ARTIFACT_ARCHIVES", bucket_name: "gda-artifact-archives" },
+      ],
     },
     dashboard: {
       vars: {

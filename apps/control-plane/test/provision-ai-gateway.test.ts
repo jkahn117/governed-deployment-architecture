@@ -30,8 +30,9 @@ describe("AiCapabilityProvisioner", () => {
   it("uses a deterministic local stub when no gatekeeper binding is available", async () => {
     const provisioner = createStubAiCapabilityProvisioner();
 
-    await expect(provisioner.provision({ appId: "app-1", tenantId: "tenant-1" }))
-      .resolves.toEqual({ resourceRef: "app-1" });
+    await expect(provisioner.provision({ appId: "app-1", tenantId: "tenant-1" })).resolves.toEqual({
+      resourceRef: "app-1",
+    });
   });
 });
 

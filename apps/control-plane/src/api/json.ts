@@ -14,9 +14,7 @@ export type JsonResult = {
   body: unknown;
 };
 
-export type JsonBodyParseResult =
-  | { success: true; data: unknown }
-  | { success: false };
+export type JsonBodyParseResult = { success: true; data: unknown } | { success: false };
 
 // Distinguishes an omitted body from malformed JSON so empty operation requests
 // remain valid while syntactically invalid requests fail at the HTTP seam.

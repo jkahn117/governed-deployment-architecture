@@ -12,7 +12,7 @@ D1 database per app at first deploy and binds it onto the deployed User Worker
 (`provision-d1.ts`, `builds/promotion-phase.ts`). Two gaps make the worker-app
 path incomplete:
 
-1. **Schema is never applied.** Provisioning creates an *empty* database
+1. **Schema is never applied.** Provisioning creates an _empty_ database
    (`provision-d1.ts` `NOTE(d1-migrations)`). The template's `migrations/` SQL
    lives in the baked template baseline, and the build sandbox only archives the
    `dist/` output (`sandbox-build-runner.ts` `readArtifactArchive`); `shape-dist`
@@ -95,4 +95,4 @@ tracking table. Re-runnable / refreshable seeding is deferred.
   the artifact `migrations/` contract, and the unenforced SQL policy boundary on
   `query_app_database`.
 - Local `wrangler dev` migration application (`wrangler d1 migrations apply DB
-  --local`) remains separate from this governed deploy path and is unaffected.
+--local`) remains separate from this governed deploy path and is unaffected.

@@ -76,8 +76,9 @@ describe("App capability seam", () => {
       status: "enabled",
       grantedAt: "2026-07-28T00:00:00.000Z",
     });
-    expect(createCapabilityBindings({ appId: app.id, capabilityGrants: [grant] }))
-      .toEqual([testCase.expectedBinding]);
+    expect(createCapabilityBindings({ appId: app.id, capabilityGrants: [grant] })).toEqual([
+      testCase.expectedBinding,
+    ]);
     expect(events).toEqual(testCase.expectedEvents);
   });
 });

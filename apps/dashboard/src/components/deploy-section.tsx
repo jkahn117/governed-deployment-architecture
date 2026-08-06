@@ -1,6 +1,8 @@
-import { Rocket } from "lucide-react";
 import type { Deployment, SourceIdentity } from "@gda/contracts";
+import { Rocket } from "lucide-react";
 
+import { LocalTime } from "@/components/local-time";
+import { DeploymentStatusBadge } from "@/components/status-badge";
 import {
   Card,
   CardAction,
@@ -9,8 +11,6 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import { LocalTime } from "@/components/local-time";
-import { DeploymentStatusBadge } from "@/components/status-badge";
 import { formatDuration, shortCommitSha } from "@/lib/utils";
 
 // Deploy status section (read-only, presentational). Renders the latest
@@ -48,9 +48,7 @@ export function DeploySection({
       </CardHeader>
       <CardContent className="space-y-3 text-sm">
         {deployment === undefined ? (
-          <p className="text-muted-foreground">
-            No production deployment yet.
-          </p>
+          <p className="text-muted-foreground">No production deployment yet.</p>
         ) : (
           <>
             <Field label="Deployment id">
@@ -60,8 +58,7 @@ export function DeploySection({
               {deployedSource ? (
                 // Prefer the human-readable source commit for the deployed version.
                 <code>
-                  {deployedSource.deployBranch}@
-                  {shortCommitSha(deployedSource.commitSha)}
+                  {deployedSource.deployBranch}@{shortCommitSha(deployedSource.commitSha)}
                 </code>
               ) : (
                 <code>{deployment.appVersionId}</code>
@@ -91,13 +88,7 @@ export function DeploySection({
 }
 
 // Small label/value row used across the read-only status sections.
-function Field({
-  label,
-  children,
-}: {
-  label: string;
-  children: React.ReactNode;
-}) {
+function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="flex flex-wrap items-baseline justify-between gap-2">
       <span className="text-muted-foreground">{label}</span>

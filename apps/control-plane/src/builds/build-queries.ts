@@ -11,9 +11,10 @@ import {
   listAppPolicyDecisionsResponseSchema,
   listAppVersionsResponseSchema,
 } from "@gda/contracts";
+
+import { type JsonResult, notFound, serviceUnavailable } from "../api/json.js";
 import { type Services, resolveBuildSession } from "../compose.js";
 import type { CallerContext } from "../identity.js";
-import { type JsonResult, notFound, serviceUnavailable } from "../api/json.js";
 import type { ControlPlaneRepository } from "../platforms/repository/repository.js";
 
 /**
@@ -24,7 +25,7 @@ import type { ControlPlaneRepository } from "../platforms/repository/repository.
  * session. They never mutate state.
  */
 
-// Lets clients discover the queue-created build attempt after pushing source.
+// Lets clients discover the event-created build attempt after pushing source.
 export async function findBuildAttemptBySource(input: {
   repository: ControlPlaneRepository;
   caller: CallerContext;
@@ -42,12 +43,12 @@ export async function findBuildAttemptBySource(input: {
     deployBranch: request.deployBranch,
     commitSha: request.commitSha,
   });
-  const buildSession = buildAttempt?.buildSessionId === undefined
-    ? undefined
-    : await repository.getBuildSession(buildAttempt.buildSessionId);
-  const buildEvents = buildAttempt === undefined
-    ? []
-    : await repository.listBuildProgressEvents(buildAttempt.id);
+  const buildSession =
+    buildAttempt?.buildSessionId === undefined
+      ? undefined
+      : await repository.getBuildSession(buildAttempt.buildSessionId);
+  const buildEvents =
+    buildAttempt === undefined ? [] : await repository.listBuildProgressEvents(buildAttempt.id);
 
   return {
     status: 200,
@@ -77,12 +78,12 @@ export async function getCurrentBuildForApp(input: {
   }
 
   const buildAttempt = await repository.getCurrentBuildForApp(request.appId);
-  const buildSession = buildAttempt?.buildSessionId === undefined
-    ? undefined
-    : await repository.getBuildSession(buildAttempt.buildSessionId);
-  const buildEvents = buildAttempt === undefined
-    ? []
-    : await repository.listBuildProgressEvents(buildAttempt.id);
+  const buildSession =
+    buildAttempt?.buildSessionId === undefined
+      ? undefined
+      : await repository.getBuildSession(buildAttempt.buildSessionId);
+  const buildEvents =
+    buildAttempt === undefined ? [] : await repository.listBuildProgressEvents(buildAttempt.id);
 
   return {
     status: 200,

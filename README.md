@@ -52,7 +52,7 @@ The diagram captures the control-plane/data-plane split that motivated the proto
 - A Hono control-plane Worker with typed HTTP operations and a co-located `/mcp` endpoint.
 - A dashboard for app status, build logs, preview inspection, approval, deployment state, and prototype metrics.
 - A hostname-based app router backed by Workers for Platforms dispatch.
-- Durable build orchestration with Workflows, Durable Objects, Sandbox, R2, Artifacts, Queues, and a transient build-session Agent.
+- Durable build orchestration with Workflows, Durable Objects, Sandbox, R2, Artifacts, and a transient build-session Agent.
 
 ## Prototype Boundaries
 
@@ -60,7 +60,7 @@ This code is intended to make the architecture discussable and testable. It is n
 
 - Identity currently assumes one authenticated human maps to one tenant.
 - Control-plane records share one SQLite-backed Durable Object instance.
-- App-level Artifacts event subscription is attempted automatically but remains a best-effort account API side effect.
+- A namespace-wide Artifacts push trigger delivers directly to the canonical build Workflow.
 - The policy engine covers the prototype's template, ownership, source-change, quota, and promotion decisions; tiered plans and a full admin model are deferred.
 - Platform overview and some operational surfaces still have prototype admin authorization shims.
 - Retention quotas block promotion but do not automatically prune old versions.
@@ -109,7 +109,7 @@ pnpm --filter @gda/control-plane run test
 pnpm --filter @gda/control-plane run typecheck
 ```
 
-See [`docs/local-live-test.md`](docs/local-live-test.md) for the local Worker and smoke-test workflow.
+See [`docs/local-live-test.md`](docs/local-live-test.md) for the local Worker workflow.
 
 ## Demo And Deployment
 

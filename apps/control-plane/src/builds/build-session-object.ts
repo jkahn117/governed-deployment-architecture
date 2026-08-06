@@ -1,5 +1,5 @@
-import { Agent, type Connection } from "agents";
 import type { BuildAttempt, BuildProgressEvent, BuildSession } from "@gda/contracts";
+import { Agent, type Connection } from "agents";
 
 const defaultRetentionMs = 15 * 60 * 1000;
 

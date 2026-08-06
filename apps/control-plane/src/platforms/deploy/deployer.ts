@@ -4,6 +4,7 @@ import type {
   CapabilityGrant,
   WfpDeployedConfig,
 } from "@gda/contracts";
+
 import type { OperationDiagnostics } from "../../diagnostics.js";
 /**
  * Deployer port for the Deploy module.
@@ -12,10 +13,8 @@ import type { OperationDiagnostics } from "../../diagnostics.js";
  * artifact identity and the app's addressing info, a deployer publishes the
  * artifact to the serving runtime (Workers for Platforms) and reports the
  * public URL it is served at — or why publishing failed. The port keeps the
- * Build Orchestrator / promotion path independent of *where* apps are served,
- * mirroring the {@link import("../build-runner/build-runner.js").BuildRunner}
- * port so the real Workers-for-Platforms adapter can be swapped in without
- * touching promotion orchestration.
+ * promotion path independent of *where* apps are served, so the real Workers-
+ * for-Platforms adapter can be swapped in without touching orchestration.
  *
  * Per ADR-0001 the prototype serves each app as a platform-owned Workers Assets
  * upload inside a shared production dispatch namespace, addressed by the app's
@@ -23,7 +22,7 @@ import type { OperationDiagnostics } from "../../diagnostics.js";
  * (`https://<router>/apps/<slug>/`). The deployer owns URL construction so the
  * orchestrator simply records whatever URL the runtime assigned.
  *
- * Like the BuildRunner port, this module is side-effect-free at load: the
+ * This module is side-effect-free at load: the
  * concrete Workers-for-Platforms adapter (which calls the Cloudflare API) lives
  * in a separate module imported lazily, so Node tests/smoke can import the
  * orchestrator without pulling in Workers-only dependencies.
@@ -102,15 +101,17 @@ export type DeployerForTarget = (deployTarget: ArtifactDeployTarget) => Promise<
  * the assets-only and module-worker deployers use this so the JWT never reaches
  * the durable store or the dashboard Config tab.
  */
-export function sanitizeWfpDeployedConfig<T extends {
-  main_module: string;
-  compatibility_date: string;
-  assets: { jwt: string; config?: unknown };
-  bindings: unknown[];
-  tags: string[];
-  compatibility_flags?: string[];
-  observability?: { enabled: boolean };
-}>(metadata: T): WfpDeployedConfig {
+export function sanitizeWfpDeployedConfig<
+  T extends {
+    main_module: string;
+    compatibility_date: string;
+    assets: { jwt: string; config?: unknown };
+    bindings: unknown[];
+    tags: string[];
+    compatibility_flags?: string[];
+    observability?: { enabled: boolean };
+  },
+>(metadata: T): WfpDeployedConfig {
   const { jwt: _jwt, ...assetsWithoutJwt } = metadata.assets;
   return {
     ...metadata,

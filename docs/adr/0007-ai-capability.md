@@ -242,7 +242,7 @@ Add `aiRequestCount` to `getTenantQuotaUsageResponseSchema` in
 shape as `appCount` and `deploymentCount`:
 
 ```ts
-aiRequestCount: quotaUsageDimensionSchema.optional()
+aiRequestCount: quotaUsageDimensionSchema.optional();
 ```
 
 Optional because the field is only present for tenants who have at least one

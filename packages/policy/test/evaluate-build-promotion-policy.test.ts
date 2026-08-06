@@ -1,4 +1,3 @@
-import { describe, expect, it } from "vitest";
 import type {
   App,
   ArtifactIdentity,
@@ -8,6 +7,7 @@ import type {
   Template,
   TemplateVersion,
 } from "@gda/contracts";
+import { describe, expect, it } from "vitest";
 
 import { evaluateBuildPromotionPolicy, prototypeDeploymentTarget } from "../src/index.js";
 

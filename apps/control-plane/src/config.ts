@@ -32,8 +32,7 @@ export const defaultAiRequestLimit = 100;
 
 // Assembled WFP deploy configuration: account credentials + dispatch namespace +
 // router URL. Built by compose.ts from raw binding reads when WFP_DEPLOY_ENABLED
-// is "true" and all required vars are present. Lives here (not in bindings.ts)
-// because it is a composed config value, not a raw edge binding read.
+// is "true" and all required vars are present.
 export type WfpDeployConfig = {
   accountId: string;
   apiToken: string;
@@ -43,9 +42,7 @@ export type WfpDeployConfig = {
 
 // Assembled control-plane account API config: the single account ID + API token
 // used for all Cloudflare REST mutations owned by the prototype (WFP publishes,
-// D1, Artifacts, Queues, event subscriptions). Built by compose.ts from raw
-// binding reads. Lives here (not in bindings.ts) because it is a composed config
-// value, not a raw edge binding read.
+// D1, Artifacts, and analytics). Built by compose.ts from raw binding reads.
 export type ControlPlaneAccountApiConfig = {
   accountId: string;
   apiToken: string;

@@ -1,6 +1,5 @@
 "use client";
 
-import { useCallback, useState } from "react";
 import type {
   BuildAttempt,
   BuildProgressEvent,
@@ -9,6 +8,7 @@ import type {
   SourceIdentity,
   SourceRepository,
 } from "@gda/contracts";
+import { useCallback, useState } from "react";
 
 import { BuildSessionView } from "@/components/build-session-view";
 import { DeploySection } from "@/components/deploy-section";

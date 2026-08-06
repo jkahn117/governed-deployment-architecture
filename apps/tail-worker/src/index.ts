@@ -64,12 +64,7 @@ export default {
       // Write one data point per console log entry.
       for (const logEntry of event.logs) {
         env.APP_LOGS.writeDataPoint({
-          blobs: [
-            scriptName,
-            formatLogMessage(logEntry.message),
-            logEntry.level,
-            event.outcome,
-          ],
+          blobs: [scriptName, formatLogMessage(logEntry.message), logEntry.level, event.outcome],
           doubles: [logEntry.timestamp],
           indexes: [scriptName],
         });
@@ -78,12 +73,7 @@ export default {
       // Write one data point per exception (always at level "error").
       for (const exception of event.exceptions) {
         env.APP_LOGS.writeDataPoint({
-          blobs: [
-            scriptName,
-            exception.message,
-            "error",
-            event.outcome,
-          ],
+          blobs: [scriptName, exception.message, "error", event.outcome],
           doubles: [exception.timestamp],
           indexes: [scriptName],
         });

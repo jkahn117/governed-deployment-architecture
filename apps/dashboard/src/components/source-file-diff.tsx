@@ -1,9 +1,9 @@
 "use client";
 
-import { useMemo } from "react";
 import type { SourceDiffFile } from "@gda/contracts";
 import { parseDiffFromFile } from "@pierre/diffs";
 import { FileDiff } from "@pierre/diffs/react";
+import { useMemo } from "react";
 
 /**
  * Renders one source file pair with @pierre/diffs (arbitrary before/after contents).
@@ -30,19 +30,11 @@ export function SourceFileDiff({ file }: { file: SourceDiffFile }) {
   }, [file.path, file.previousPath, file.before, file.after, file.binary]);
 
   if (file.binary) {
-    return (
-      <p className="text-muted-foreground text-sm">
-        Binary file — content not shown.
-      </p>
-    );
+    return <p className="text-muted-foreground text-sm">Binary file — content not shown.</p>;
   }
 
   if (fileDiff === undefined) {
-    return (
-      <p className="text-muted-foreground text-sm">
-        File content unavailable for this path.
-      </p>
-    );
+    return <p className="text-muted-foreground text-sm">File content unavailable for this path.</p>;
   }
 
   return (

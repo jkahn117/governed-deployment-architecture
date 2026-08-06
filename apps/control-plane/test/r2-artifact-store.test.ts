@@ -17,19 +17,24 @@ describe("R2ArtifactStore", () => {
   it("reads a legacy global archive when the app-owned key is absent", async () => {
     const getKeys: string[] = [];
     const bucket = {
-      async put() { return null; },
+      async put() {
+        return null;
+      },
       async get(key: string) {
         getKeys.push(key);
         return key.startsWith("artifacts/")
           ? { arrayBuffer: async () => new Uint8Array([1, 2]).buffer }
           : null;
       },
-      async list() { return { objects: [], truncated: false, delimitedPrefixes: [] } as R2Objects; },
+      async list() {
+        return { objects: [], truncated: false, delimitedPrefixes: [] } as R2Objects;
+      },
       async delete() {},
     } as unknown as Pick<R2Bucket, "delete" | "get" | "list" | "put">;
 
-    await expect(createR2ArtifactStore(bucket).get({ appId: "app-1", artifactIdentity }))
-      .resolves.toMatchObject({ bytes: new Uint8Array([1, 2]) });
+    await expect(
+      createR2ArtifactStore(bucket).get({ appId: "app-1", artifactIdentity }),
+    ).resolves.toMatchObject({ bytes: new Uint8Array([1, 2]) });
     expect(getKeys).toEqual([
       "apps/app-1/artifacts/manifest-hash-123.tar.gz",
       "artifacts/manifest-hash-123.tar.gz",
@@ -59,9 +64,7 @@ describe("R2ArtifactStore", () => {
       archive: { contentType: "application/gzip", bytes: new Uint8Array([1, 2, 3]) },
     });
 
-    expect(putKeys).toEqual([
-      "apps/app%2Fone/artifacts/manifest-hash-123.tar.gz",
-    ]);
+    expect(putKeys).toEqual(["apps/app%2Fone/artifacts/manifest-hash-123.tar.gz"]);
   });
 
   it("deletes every app archive except the retained manifest across list pages", async () => {
@@ -118,10 +121,7 @@ describe("R2ArtifactStore", () => {
       { prefix: "apps/app-1/artifacts/", cursor: "next-page" },
     ]);
     expect(deleteCalls).toEqual([
-      [
-        "apps/app-1/artifacts/old.tar.gz",
-        "apps/app-1/artifacts/newer.tar.gz",
-      ],
+      ["apps/app-1/artifacts/old.tar.gz", "apps/app-1/artifacts/newer.tar.gz"],
       ["artifacts/old.tar.gz"],
     ]);
   });
@@ -144,8 +144,9 @@ describe("R2ArtifactStore", () => {
     } as unknown as Pick<R2Bucket, "delete" | "get" | "list" | "put">;
     const store = createR2ArtifactStore(bucket);
 
-    await expect(store.deleteAppArchives({ appId: "missing-app" }))
-      .resolves.toEqual({ deleted: 0 });
+    await expect(store.deleteAppArchives({ appId: "missing-app" })).resolves.toEqual({
+      deleted: 0,
+    });
     expect(deleteCalls).toEqual([]);
   });
 });

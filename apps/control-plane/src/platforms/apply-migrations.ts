@@ -1,9 +1,10 @@
 import type { ArtifactIdentity } from "@gda/contracts";
+
+import type { WfpDeployConfig } from "../config.js";
 import type { ArtifactArchive, ArtifactStore } from "./artifact-store.js";
+import { runD1Query } from "./d1-rest.js";
 import { readTarGzipArtifactArchive } from "./deploy/artifact-archive-reader.js";
 import type { WfpAssetFile } from "./deploy/wfp-deployer.js";
-import type { WfpDeployConfig } from "../config.js";
-import { runD1Query } from "./d1-rest.js";
 
 /**
  * Database migration application seam for worker-app deployments.
@@ -44,15 +45,8 @@ export interface MigrationApplier {
 // app's database, so re-deploys apply only new ones (additive, run-once).
 const MIGRATIONS_TABLE = "_gda_migrations";
 
-/**
- * Deterministic in-process applier.
- *
- * SHIM(deploy-d1-migrations): used for Node tests, the in-process smoke runner,
- * and local dev without live WFP config. It performs no database mutation and
- * never reads the artifact, so the provision -> migrate -> deploy seam runs end
- * to end without a real D1 database (which only exists after a live deploy).
- */
-export function createStubMigrationApplier(): MigrationApplier {
+// No-op applier for tests and local dev without live WFP config.
+function createStubMigrationApplier(): MigrationApplier {
   return {
     async apply(_input: ApplyMigrationsInput): Promise<void> {},
   };
@@ -149,15 +143,7 @@ export function createCloudflareD1MigrationApplier(
   };
 }
 
-/**
- * Selects the migration applier for the current environment.
- *
- * Mirrors {@link import("./d1-provisioner.js").resolveDatabaseProvisioner}: with
- * live WFP config + token present it returns the real D1 applier; otherwise —
- * Node tests/smoke and unconfigured local dev — it returns the no-op stub.
- * Receives the resolved WFP deploy config directly (compose.ts reads the
- * binding); no env access here.
- */
+/** Returns the live D1 migration applier when WFP config is present, no-op stub otherwise. */
 export function resolveMigrationApplier(
   wfpDeployConfig: WfpDeployConfig | undefined,
   artifactStore: ArtifactStore,

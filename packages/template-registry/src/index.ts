@@ -27,41 +27,40 @@ export const staticAppStarterTemplate: Template = templateSchema.parse({
   latestVersionId: staticAppStarterTemplateVersionId,
 });
 
-export const staticAppStarterTemplateVersion: TemplateVersion =
-  templateVersionSchema.parse({
-    id: staticAppStarterTemplateVersionId,
-    templateId: staticAppStarterTemplateId,
-    version: "0.1.0",
-    // This is the prototype repo checkpoint until Artifacts baselines exist.
-    baselineCommitSha: "c54c0633868da1f6b30b82c7de63a81638769fd8",
-    buildCommand: "pnpm run build",
-    // Vinext writes static-export files under `dist/client`; packaging only that
-    // subtree keeps its build-time server bundle out of the deployed artifact.
-    outputDirectory: "dist/client",
-    // Tenants can edit app code and assets, but not dependency or deploy shape.
-    editablePaths: [
-      { path: "app/", kind: "directory" },
-      { path: "components/", kind: "directory" },
-      { path: "public/", kind: "directory" },
-    ],
-    // The static export must contain a root document for Workers Assets routing.
-    artifactContract: {
-      deployTarget: "wfp-assets",
-      requiredFiles: ["index.html"],
-      forbiddenPaths: [],
-    },
-    // The static starter uses no platform-provisioned runtime binding (ADR-0005).
-    capabilities: [],
-    createdAt: "2026-06-08T00:00:00.000Z",
-  });
+export const staticAppStarterTemplateVersion: TemplateVersion = templateVersionSchema.parse({
+  id: staticAppStarterTemplateVersionId,
+  templateId: staticAppStarterTemplateId,
+  version: "0.1.0",
+  // This is the prototype repo checkpoint until Artifacts baselines exist.
+  baselineCommitSha: "c54c0633868da1f6b30b82c7de63a81638769fd8",
+  buildCommand: "pnpm run build",
+  // Vinext writes static-export files under `dist/client`; packaging only that
+  // subtree keeps its build-time server bundle out of the deployed artifact.
+  outputDirectory: "dist/client",
+  // Tenants can edit app code and assets, but not dependency or deploy shape.
+  editablePaths: [
+    { path: "app/", kind: "directory" },
+    { path: "components/", kind: "directory" },
+    { path: "public/", kind: "directory" },
+  ],
+  // The static export must contain a root document for Workers Assets routing.
+  artifactContract: {
+    deployTarget: "wfp-assets",
+    requiredFiles: ["index.html"],
+    forbiddenPaths: [],
+  },
+  // The static starter uses no platform-provisioned runtime binding (ADR-0005).
+  capabilities: [],
+  createdAt: "2026-06-08T00:00:00.000Z",
+});
 
 export const workerAppStarterTemplateId = "worker-app-starter";
 export const workerAppStarterTemplateVersionId = "worker-app-starter@0.1.0";
 
 // Second catalog entry: a worker-app that ships a runnable module (a Hono API)
 // plus a Vite React single-page UI, backed by a platform-provisioned D1
-    // database. Unlike the Vinext static starter, it exposes tenant-authored API
-    // code and platform-provisioned bindings. The description is LLM-instructive: it
+// database. Unlike the Vinext static starter, it exposes tenant-authored API
+// code and platform-provisioned bindings. The description is LLM-instructive: it
 // names the binding, the editable areas, and that the platform owns the D1
 // database, so an agent choosing a template has enough to act without guessing.
 export const workerAppStarterTemplate: Template = templateSchema.parse({
@@ -86,53 +85,49 @@ export const workerAppStarterTemplate: Template = templateSchema.parse({
   latestVersionId: workerAppStarterTemplateVersionId,
 });
 
-export const workerAppStarterTemplateVersion: TemplateVersion =
-  templateVersionSchema.parse({
-    id: workerAppStarterTemplateVersionId,
-    templateId: workerAppStarterTemplateId,
-    version: "0.1.0",
-    // Prototype baseline checkpoint until Artifacts baselines exist (SHIM).
-    baselineCommitSha: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
-    // Same platform-owned build command as the static starter; the worker-app
-    // build (Vite + @cloudflare/vite-plugin) plus a shaping step emit the
-    // platform contract output. Policy requires this exact command.
-    buildCommand: "pnpm run build",
-    // Platform-owned output directory; policy requires "dist".
-    outputDirectory: "dist",
-    // Tenants edit application code (API + UI) and the database schema, but not
-    // dependency, build, or deploy shape.
-    editablePaths: [
-      { path: "src/", kind: "directory" },
-      { path: "migrations/", kind: "directory" },
-    ],
-    // The built `dist` must carry a runnable Worker module (`_worker.js`) and a
-    // SPA entry (`index.html`) for the wfp-worker deployer. The build's shaping
-    // step flattens the Vite plugin's client output to the dist root, so a
-    // leftover `client/` subtree means the shaping step did not run and the
-    // output is not deployable in the expected shape.
-    artifactContract: {
-      deployTarget: "wfp-worker",
-      // `migrations/0001_init.sql` is required so a worker-app never deploys
-      // without its schema: the build must carry the migrations/ directory into
-      // the artifact (shape-dist), where the control plane reads it to migrate
-      // the platform-provisioned D1 database before deploy (ADR-0003). A build
-      // that drops the init migration fails the contract rather than shipping a
-      // Worker that queries an empty database.
-      requiredFiles: ["_worker.js", "index.html", "migrations/0001_init.sql"],
-      forbiddenPaths: ["client/"],
-    },
-    // Declares platform-provisioned bindings available to worker-apps; the
-    // promotion path provisions and grants exactly this list (ADR-0005). Tenant
-    // code should still use optional capabilities like AI only when the app needs
-    // them.
-    capabilities: ["d1", "ai"],
-    createdAt: "2026-06-15T00:00:00.000Z",
-  });
+export const workerAppStarterTemplateVersion: TemplateVersion = templateVersionSchema.parse({
+  id: workerAppStarterTemplateVersionId,
+  templateId: workerAppStarterTemplateId,
+  version: "0.1.0",
+  // Prototype baseline checkpoint until Artifacts baselines exist (SHIM).
+  baselineCommitSha: "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+  // Same platform-owned build command as the static starter; the worker-app
+  // build (Vite + @cloudflare/vite-plugin) plus a shaping step emit the
+  // platform contract output. Policy requires this exact command.
+  buildCommand: "pnpm run build",
+  // Platform-owned output directory; policy requires "dist".
+  outputDirectory: "dist",
+  // Tenants edit application code (API + UI) and the database schema, but not
+  // dependency, build, or deploy shape.
+  editablePaths: [
+    { path: "src/", kind: "directory" },
+    { path: "migrations/", kind: "directory" },
+  ],
+  // The built `dist` must carry a runnable Worker module (`_worker.js`) and a
+  // SPA entry (`index.html`) for the wfp-worker deployer. The build's shaping
+  // step flattens the Vite plugin's client output to the dist root, so a
+  // leftover `client/` subtree means the shaping step did not run and the
+  // output is not deployable in the expected shape.
+  artifactContract: {
+    deployTarget: "wfp-worker",
+    // `migrations/0001_init.sql` is required so a worker-app never deploys
+    // without its schema: the build must carry the migrations/ directory into
+    // the artifact (shape-dist), where the control plane reads it to migrate
+    // the platform-provisioned D1 database before deploy (ADR-0003). A build
+    // that drops the init migration fails the contract rather than shipping a
+    // Worker that queries an empty database.
+    requiredFiles: ["_worker.js", "index.html", "migrations/0001_init.sql"],
+    forbiddenPaths: ["client/"],
+  },
+  // Declares platform-provisioned bindings available to worker-apps; the
+  // promotion path provisions and grants exactly this list (ADR-0005). Tenant
+  // code should still use optional capabilities like AI only when the app needs
+  // them.
+  capabilities: ["d1", "ai"],
+  createdAt: "2026-06-15T00:00:00.000Z",
+});
 
-export const templates: Template[] = [
-  staticAppStarterTemplate,
-  workerAppStarterTemplate,
-];
+export const templates: Template[] = [staticAppStarterTemplate, workerAppStarterTemplate];
 export const templateVersions: TemplateVersion[] = [
   staticAppStarterTemplateVersion,
   workerAppStarterTemplateVersion,
@@ -147,9 +142,7 @@ export function listTemplates(): ListTemplatesResponse {
 }
 
 // Result of checking built output against a template's artifact contract.
-export type ArtifactContractEvaluation =
-  | { ok: true }
-  | { ok: false; violations: string[] };
+export type ArtifactContractEvaluation = { ok: true } | { ok: false; violations: string[] };
 
 // Normalizes a build output path for contract comparison: strips a leading
 // "./" or "/" so "./index.html", "/index.html", and "index.html" all match. The
